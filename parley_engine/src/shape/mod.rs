@@ -7,6 +7,7 @@ pub(crate) mod atom;
 mod cache;
 mod cluster;
 mod data;
+mod orientation;
 pub(crate) mod shaped_text;
 pub(crate) mod shaper;
 
@@ -15,6 +16,7 @@ pub use data::{
     AutoSpaceClass, Character, CharacterFlags, HangingPunctuationClass, ShapedCluster,
     SpacingTrimClass,
 };
+pub use orientation::VerticalOrientationClassifier;
 pub use shaped_text::{AutoSpaceStyle, SpacingTrimOverrides};
 
 pub(crate) use data::ShapedClusterFlags;

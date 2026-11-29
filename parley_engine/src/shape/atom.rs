@@ -922,6 +922,7 @@ mod tests {
                 language: None,
                 features: &[],
                 variations: &[],
+                    vertical_upright: false,
             },
         }];
         shaper.shape_text(

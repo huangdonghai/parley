@@ -61,6 +61,15 @@ impl<B: Brush> Layout<B> {
         }
     }
 
+    /// Sets whether the writing mode is one of the `sideways-*` kinds.
+    ///
+    /// A sideways mode keeps vertical axes but uses the horizontal typographic
+    /// mode: `text-orientation` has no effect, and every run is shaped
+    /// horizontally. Call it before shaping, next to [`Layout::set_vertical`].
+    pub fn set_sideways(&mut self, sideways: bool) {
+        self.data.sideways = sideways;
+    }
+
     /// Resolve upright clusters by their font's vertical metrics.
     ///
     /// A vertical writing mode advances upright text down the column by the font's vertical
@@ -78,6 +87,21 @@ impl<B: Brush> Layout<B> {
         self.data
             .shaped_text
             .set_vertical_advances(text, orientation);
+    }
+
+    /// Apply the compatibility rules to upright runs shaped top-to-bottom.
+    ///
+    /// Use this instead of [`Layout::set_vertical_advances`] when the layout was
+    /// marked vertical before shaping, so upright runs already carry their
+    /// vertical advances and origins from HarfRust.
+    pub fn apply_vertical_shaping_compatibility(
+        &mut self,
+        text: &str,
+        orientation: TextOrientation,
+    ) {
+        self.data
+            .shaped_text
+            .apply_vertical_shaping_compatibility(text, orientation);
     }
 
     /// Zero the advance of every cluster that starts inside one of `ranges`.
@@ -105,6 +129,20 @@ impl<B: Brush> Layout<B> {
     /// Returns the style collection for the layout.
     pub fn styles(&self) -> &[Style<B>] {
         &self.data.styles
+    }
+
+    /// Number of runs shaped top-to-bottom as upright vertical text.
+    ///
+    /// Test and diagnostic aid: a vertical layout takes the native path only
+    /// when this is non-zero, and the legacy path leaves it at zero.
+    #[doc(hidden)]
+    pub fn vertical_upright_runs(&self) -> usize {
+        self.data
+            .shaped_text
+            .runs()
+            .iter()
+            .filter(|run| run.vertical_upright)
+            .count()
     }
 
     /// The inherent metrics of the root span (in CSS terms, that is the metrics of the

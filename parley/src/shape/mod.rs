@@ -14,7 +14,7 @@ use smallvec::SmallVec;
 
 use super::layout::Layout;
 use super::resolve::{ResolveContext, ResolvedStyle};
-use super::style::{Brush, FontFeature};
+use super::style::{Brush, FontFeature, TextOrientation};
 use crate::inline_box::LayoutInlineBox;
 use crate::util::{nearly_eq, nearly_zero};
 use crate::{FontContext, FontData, Spacing};
@@ -90,6 +90,46 @@ pub(crate) fn shape_text<'a, B: Brush>(
         return;
     }
 
+    // Upright characters in a vertical layout are shaped top-to-bottom, so they
+    // are itemized separately from the characters that keep horizontal shaping.
+    // The orientation is constant over a grapheme: only a grapheme start may
+    // begin a new run.
+    let vertical = layout.data.vertical;
+    // `sideways-*` uses the horizontal typographic mode, so `text-orientation`
+    // must not turn any run upright there.
+    let sideways = layout.data.sideways;
+    let upright_chars: Vec<bool> = if vertical {
+        let classifier = parley_engine::VerticalOrientationClassifier::new();
+        let char_info = analysis.char_info();
+        let mut upright = false;
+        text.chars()
+            .enumerate()
+            .map(|(char_index, ch)| {
+                if char_info
+                    .get(char_index)
+                    .is_none_or(|info| info.is_grapheme_start())
+                {
+                    upright = if sideways {
+                        false
+                    } else {
+                        match char_style_indices
+                            .get(char_index)
+                            .and_then(|&style_index| styles.get(usize::from(style_index)))
+                            .map(|style| style.text_orientation)
+                        {
+                            Some(TextOrientation::Sideways) => false,
+                            Some(TextOrientation::Upright) => true,
+                            _ => classifier.is_upright(ch),
+                        }
+                    };
+                }
+                upright
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     let mut fq = fcx.collection.query(&mut fcx.source_cache);
 
     let mut inline_box_iter = inline_boxes.iter().map(|b| &b.inline_box).peekable();
@@ -135,6 +175,11 @@ pub(crate) fn shape_text<'a, B: Brush>(
 
             let item_style_index = char_style_indices[item_start_char];
             let item_style = &styles[usize::from(item_style_index)];
+            let item_upright = vertical
+                && upright_chars
+                    .get(item_start_char)
+                    .copied()
+                    .unwrap_or(false);
 
             // Items are at least one character long, therefore the item's own first character is
             // never a split point.
@@ -150,6 +195,15 @@ pub(crate) fn shape_text<'a, B: Brush>(
                 //
                 // We loop because there may be multiple boxes at this index.
                 let mut split = false;
+                if vertical
+                    && upright_chars
+                        .get(char_index)
+                        .copied()
+                        .unwrap_or(false)
+                        != item_upright
+                {
+                    break char_index;
+                }
                 while let Some(inline_box) = inline_box_iter.peek() {
                     if inline_box.index < byte_index {
                         // Inline boxes *before* this index are popped (this occurs if the itemizer
@@ -193,6 +247,7 @@ pub(crate) fn shape_text<'a, B: Brush>(
                     font_size: item_style.font_size,
                     features: &style_features[item_style_index as usize],
                     variations: rcx.variations(item_style.font_variations).unwrap_or(&[]),
+                    vertical_upright: item_upright,
                 },
             })
         })

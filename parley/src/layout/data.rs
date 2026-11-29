@@ -216,6 +216,12 @@ pub(crate) struct LayoutData<B: Brush> {
     /// axis, and must not stretch the block axis. In this mode line boxes are instead sized by the
     /// largest single box extent, see `LineBoxMetrics::line_height`.
     pub(crate) vertical: bool,
+    /// Whether the writing mode is one of the `sideways-*` kinds.
+    ///
+    /// A sideways mode is vertical in its axes but horizontal in its
+    /// typographic mode, so `text-orientation` has no effect and every run
+    /// keeps horizontal shaping (rotated by the painter).
+    pub(crate) sideways: bool,
     /// The `BiDi` base level
     pub(crate) base_level: BidiLevel,
     /// The length of the text in the layout
@@ -265,6 +271,7 @@ impl<B: Brush> Default for LayoutData<B> {
             scale: 1.,
             quantize: true,
             vertical: false,
+            sideways: false,
             base_level: BidiLevel::new(0),
             text_len: 0,
             width: 0.,

@@ -34,6 +34,13 @@ pub struct ShapeOptions<'a> {
     pub features: &'a [FontFeature],
     /// The font variations that are constant over an item.
     pub variations: &'a [FontVariation],
+    /// Whether this item is upright text in a vertical writing mode.
+    ///
+    /// Such items are shaped top-to-bottom: HarfRust then supplies the vertical
+    /// advances, origins and vertical GPOS features (`vhal`/`vpal`, `vkrn`)
+    /// directly. Sideways text and horizontal layout leave this false and keep
+    /// horizontal shaping.
+    pub vertical_upright: bool,
 }
 
 /// The font instance to shape an item with.
@@ -270,7 +277,18 @@ fn shape_segment(
     let char_cluster = &mut scx.char_cluster;
 
     // Shaping inputs that are constant over the segment.
-    let direction = if segment.bidi_level.is_rtl() {
+    //
+    // Upright vertical text is shaped top-to-bottom, which is also how HarfRust
+    // learns to supply vertical advances, origins and the `vhal`/`vpal`/`vkrn`
+    // lookups. Everything else keeps horizontal shaping; sideways text is a
+    // horizontal run rotated by the painter.
+    let direction = if options.vertical_upright {
+        if segment.bidi_level.is_rtl() {
+            harfrust::Direction::BottomToTop
+        } else {
+            harfrust::Direction::TopToBottom
+        }
+    } else if segment.bidi_level.is_rtl() {
         harfrust::Direction::RightToLeft
     } else {
         harfrust::Direction::LeftToRight

@@ -517,6 +517,175 @@ impl ShapedText {
         }
     }
 
+    /// Apply the compatibility rules to upright runs that HarfRust shaped
+    /// vertically.
+    ///
+    /// [`Self::set_vertical_advances`] rebuilds advances and origins from the
+    /// font because horizontal shaping carries neither. A run shaped
+    /// top-to-bottom already has both, so this pass keeps them and only applies
+    /// the rules that deliberately differ from the font: the advance cap for
+    /// legacy CJK faces, the missing-metric fallback, the recentring the cap
+    /// needs, and the `text-spacing-trim` blanks.
+    pub fn apply_vertical_shaping_compatibility(
+        &mut self,
+        text: &str,
+        orientation: TextOrientation,
+    ) {
+        let vertical_orientation = CodePointMapData::<VerticalOrientation>::new();
+        let runs: Vec<(usize, f32, Range<u32>, bool)> = self
+            .runs
+            .iter()
+            .map(|run| {
+                (
+                    run.font_index,
+                    run.font_size,
+                    run.shaped_clusters_range.clone(),
+                    run.vertical_upright,
+                )
+            })
+            .collect();
+
+        for (run_index, (font_index, font_size, cluster_range, vertical_upright)) in
+            runs.iter().enumerate()
+        {
+            if !vertical_upright {
+                continue;
+            }
+            let font = &self.fonts[*font_index].font;
+            let Ok(font_ref) = skrifa::raw::FontRef::from_index(font.data.as_ref(), font.index)
+            else {
+                continue;
+            };
+            let Some(upem) = font_ref.head().ok().map(|head| head.units_per_em() as f32) else {
+                continue;
+            };
+            let glyph_metrics = font_ref.glyph_metrics(Size::unscaled(), LocationRef::default());
+            let cap = upright_advance_cap(&font_ref, upem) * *font_size;
+            let scale = *font_size / upem;
+            // `set_vertical_advances` treats a missing `vmtx` advance as a missing
+            // metric and advances one em. HarfRust substitutes ascent−descent
+            // instead, so the native pass has to restore that rule per glyph.
+            let vmtx = font_ref.vmtx().ok();
+            let vmtx_advance =
+                |glyph_id: u32| vmtx.as_ref().and_then(|vmtx| vmtx.advance(GlyphId::new(glyph_id)));
+
+            for cluster_index in cluster_range.clone() {
+                let cluster = self.shaped_clusters[cluster_index as usize];
+                if cluster.glyph_len() == 0 {
+                    continue;
+                }
+                let Some(ch) = text
+                    .get(self.characters[cluster.chars_range().start as usize].text_byte_range())
+                    .and_then(|character| character.chars().next())
+                else {
+                    continue;
+                };
+                let is_upright = match orientation {
+                    TextOrientation::Sideways => false,
+                    TextOrientation::Upright => true,
+                    TextOrientation::Mixed => {
+                        vertical_orientation.get(ch) != VerticalOrientation::Rotated
+                    }
+                };
+                if !is_upright {
+                    continue;
+                }
+
+                if cluster.has_inline_glyph() {
+                    let raw = cluster.advance;
+                    let has_metric = vmtx_advance(cluster.glyph_offset).is_some();
+                    let advance = if !has_metric || raw <= 0.0 {
+                        *font_size
+                    } else {
+                        raw.min(cap)
+                    };
+                    let origin = if has_metric && raw > 0.0 {
+                        -(raw - advance) * 0.5
+                    } else {
+                        0.0
+                    };
+                    let trim_blanks = if self.characters[cluster.chars_range().start as usize]
+                        .flags
+                        .spacing_trim_class()
+                        != SpacingTrimClass::Other
+                    {
+                        vertical_trim_blanks(
+                            &glyph_metrics,
+                            cluster.glyph_offset,
+                            origin,
+                            advance,
+                            scale,
+                        )
+                    } else {
+                        None
+                    };
+                    let cluster = &mut self.shaped_clusters[cluster_index as usize];
+                    cluster.advance = advance;
+                    cluster.vertical_origin = origin;
+                    cluster.vertical_advance = advance;
+                    if let Some((leading, trailing)) = trim_blanks {
+                        cluster.trim_leading_blank = leading;
+                        cluster.trim_trailing_blank = trailing;
+                        cluster.flags = cluster.flags.with_trim_blanks(true);
+                    }
+                } else {
+                    let start = cluster.glyph_offset as usize;
+                    let end = start + usize::from(cluster.glyph_len());
+                    let mut advance = 0.0;
+                    let mut first_origin = 0.0;
+                    let mut first_glyph = 0;
+                    for (offset, glyph) in self.glyphs[start..end].iter_mut().enumerate() {
+                        let raw = glyph.vertical_advance;
+                        let has_metric = vmtx_advance(glyph.id).is_some();
+                        let capped = if !has_metric || raw <= 0.0 {
+                            *font_size
+                        } else {
+                            raw.min(cap)
+                        };
+                        if has_metric && raw > 0.0 {
+                            glyph.y -= (raw - capped) * 0.5;
+                        }
+                        glyph.vertical_advance = capped;
+                        advance += capped;
+                        if offset == 0 {
+                            first_origin = glyph.y;
+                            first_glyph = glyph.id;
+                        }
+                    }
+                    let trim_blanks = if self.characters[cluster.chars_range().start as usize]
+                        .flags
+                        .spacing_trim_class()
+                        != SpacingTrimClass::Other
+                    {
+                        vertical_trim_blanks(
+                            &glyph_metrics,
+                            first_glyph,
+                            first_origin,
+                            advance,
+                            scale,
+                        )
+                    } else {
+                        None
+                    };
+                    let cluster = &mut self.shaped_clusters[cluster_index as usize];
+                    cluster.advance = advance;
+                    cluster.vertical_origin = 0.0;
+                    cluster.vertical_advance = advance;
+                    if let Some((leading, trailing)) = trim_blanks {
+                        cluster.trim_leading_blank = leading;
+                        cluster.trim_trailing_blank = trailing;
+                        cluster.flags = cluster.flags.with_trim_blanks(true);
+                    }
+                }
+            }
+
+            let cluster_slice =
+                &self.shaped_clusters[cluster_range.start as usize..cluster_range.end as usize];
+            self.runs[run_index].advance =
+                cluster_slice.iter().map(|cluster| cluster.advance).sum();
+        }
+    }
+
     /// Classify the `text-spacing-trim` class of the ambiguous punctuation
     /// (fullwidth dot and colon punctuation: `U+3001 U+3002 U+FF0C U+FF0E
     /// U+FF1A U+FF1B`) from where the shaped glyph's ink sits in its advance
@@ -845,6 +1014,7 @@ impl ShapedText {
                 &mut self.shaped_clusters,
                 &mut self.glyphs,
                 scale_factor,
+                options.vertical_upright,
                 glyph_infos.iter(),
                 glyph_positions.iter(),
                 &self.characters,
@@ -855,6 +1025,7 @@ impl ShapedText {
                 &mut self.shaped_clusters,
                 &mut self.glyphs,
                 scale_factor,
+                options.vertical_upright,
                 glyph_infos.iter().rev(),
                 glyph_positions.iter().rev(),
                 &self.characters,
@@ -872,34 +1043,60 @@ impl ShapedText {
         }
 
         let glyph_metrics = font_ref.glyph_metrics(Size::unscaled(), LocationRef::default());
+        if options.vertical_upright {
+            // The painter centres an upright glyph in its em box from
+            // `glyph.advance`. Vertical shaping carries no horizontal advance,
+            // so take it from the font; cluster advances stay vertical.
+            let hmtx = font_ref.hmtx().ok();
+            let horizontal_advance = |glyph_id: u32| {
+                hmtx.as_ref()
+                    .and_then(|hmtx| hmtx.advance(GlyphId::new(glyph_id)))
+                    .map_or(options.font_size, |advance| {
+                        f32::from(advance) * scale_factor
+                    })
+            };
+            for glyph in &mut self.glyphs[glyphs_start..] {
+                glyph.advance = horizontal_advance(glyph.id);
+            }
+            for cluster in &mut self.shaped_clusters[shaped_clusters_start..] {
+                if cluster.has_inline_glyph() {
+                    cluster.horizontal_advance = horizontal_advance(cluster.glyph_offset);
+                }
+            }
+        }
         let (shaped_clusters, glyphs, characters) = (
             &mut self.shaped_clusters,
             &self.glyphs,
             &self.characters,
         );
-        for cluster in &mut shaped_clusters[shaped_clusters_start..] {
-            if characters[cluster.chars_range().start as usize]
-                .flags
-                .spacing_trim_class()
-                == SpacingTrimClass::Other
-            {
-                continue;
+        // Upright vertical runs measure their blanks along the column in the
+        // compatibility pass; a horizontal measurement here would be in the
+        // wrong axis.
+        if !options.vertical_upright {
+            for cluster in &mut shaped_clusters[shaped_clusters_start..] {
+                if characters[cluster.chars_range().start as usize]
+                    .flags
+                    .spacing_trim_class()
+                    == SpacingTrimClass::Other
+                {
+                    continue;
+                }
+                let Some((glyph_id, glyph_x)) = cluster_first_glyph(cluster, glyphs) else {
+                    continue;
+                };
+                let Some((leading, trailing)) = horizontal_trim_blanks(
+                    &glyph_metrics,
+                    glyph_id,
+                    glyph_x,
+                    cluster.advance,
+                    scale_factor,
+                ) else {
+                    continue;
+                };
+                cluster.trim_leading_blank = leading;
+                cluster.trim_trailing_blank = trailing;
+                cluster.flags = cluster.flags.with_trim_blanks(true);
             }
-            let Some((glyph_id, glyph_x)) = cluster_first_glyph(cluster, glyphs) else {
-                continue;
-            };
-            let Some((leading, trailing)) = horizontal_trim_blanks(
-                &glyph_metrics,
-                glyph_id,
-                glyph_x,
-                cluster.advance,
-                scale_factor,
-            ) else {
-                continue;
-            };
-            cluster.trim_leading_blank = leading;
-            cluster.trim_trailing_blank = trailing;
-            cluster.flags = cluster.flags.with_trim_blanks(true);
         }
 
         let shaped_clusters_range = shaped_clusters_start as u32..self.shaped_clusters.len() as u32;
@@ -917,6 +1114,7 @@ impl ShapedText {
             normalized_coords_range,
             bidi_level: segment.bidi_level,
             advance: run_advance,
+            vertical_upright: options.vertical_upright,
             font_metrics,
             vertical_features: VerticalAdvanceFeatures::from_features(font_features),
             spacing_trim_overrides: SpacingTrimOverrides::from_features(font_features),
@@ -948,15 +1146,18 @@ pub struct ShapedRun {
     pub bidi_level: BidiLevel,
     /// Total advance of the run.
     pub advance: f32,
+    /// Whether this run was shaped top-to-bottom as upright vertical text.
+    pub vertical_upright: bool,
     /// The font metrics of this run.
     pub font_metrics: FontMetrics,
     /// GPOS features this run asked for that adjust a glyph's *vertical*
     /// advance.
     ///
-    /// Shaping always runs in the horizontal direction, so HarfRust never
-    /// applies these: their value records carry a `YAdvance`, which only a
-    /// vertical shaping pass reads. A vertical layout therefore has to fold
-    /// them into the advance it takes from `vmtx` by itself.
+    /// Horizontally shaped runs never apply these: their value records carry a
+    /// `YAdvance`, which only a vertical shaping pass reads. Runs shaped
+    /// top-to-bottom (`vertical_upright`) get them from HarfRust during shaping;
+    /// other vertical layouts fold them into the advance they take from `vmtx`
+    /// themselves.
     pub vertical_features: VerticalAdvanceFeatures,
     /// Whether explicit width features take precedence over contextual punctuation spacing.
     pub spacing_trim_overrides: SpacingTrimOverrides,
@@ -1109,6 +1310,7 @@ fn process_shaped_clusters<'a>(
     shaped_clusters: &mut Vec<ShapedCluster>,
     glyphs: &mut Vec<Glyph>,
     scale_factor: f32,
+    vertical: bool,
     glyph_infos: impl Iterator<Item = &'a harfrust::GlyphInfo>,
     glyph_positions: impl Iterator<Item = &'a harfrust::GlyphPosition>,
     characters: &[Character],
@@ -1197,14 +1399,27 @@ fn process_shaped_clusters<'a>(
             };
         }
 
+        // HarfRust's vertical advances are negative because the buffer's Y axis
+        // points up; layout space advances downwards.
+        let advance = if vertical {
+            -(glyph_pos.y_advance as f32) * scale_factor
+        } else {
+            (glyph_pos.x_advance as f32) * scale_factor
+        };
         let glyph = Glyph {
             id: glyph_info.glyph_id,
-            x: (glyph_pos.x_offset as f32) * scale_factor,
+            // The painter centres an upright glyph in its em box itself, so a
+            // vertical run keeps the legacy lateral position (zero here).
+            x: if vertical {
+                0.0
+            } else {
+                (glyph_pos.x_offset as f32) * scale_factor
+            },
             // Convert from font space (Y-up) to layout space (Y-down)
             y: -(glyph_pos.y_offset as f32) * scale_factor,
-            advance: (glyph_pos.x_advance as f32) * scale_factor,
+            advance,
             vertical_origin: 0.,
-            vertical_advance: 0.,
+            vertical_advance: if vertical { advance } else { 0. },
         };
         if cluster.glyphs == 0 && glyph.x == 0. && glyph.y == 0. {
             // Defer this potential zero-offset, single glyph cluster
@@ -1405,6 +1620,7 @@ mod tests {
                         features: &plain,
                         language: None,
                         variations: &[],
+                            vertical_upright: false,
                     },
                 },
                 Item {
@@ -1414,6 +1630,7 @@ mod tests {
                         features: &half,
                         language: None,
                         variations: &[],
+                            vertical_upright: false,
                     },
                 },
             ],
@@ -1511,6 +1728,7 @@ mod tests {
                 language: None,
                 features: &[],
                 variations: &[],
+                    vertical_upright: false,
             },
         }];
         shaper.shape_text(
@@ -1669,6 +1887,7 @@ mod tests {
                     language: None,
                     features: &[],
                     variations: &[],
+                        vertical_upright: false,
                 },
             },
             Item {
@@ -1678,6 +1897,7 @@ mod tests {
                     language: None,
                     features: &[],
                     variations: &[],
+                        vertical_upright: false,
                 },
             },
         ];

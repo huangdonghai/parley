@@ -55,6 +55,7 @@
 //!             language: None,
 //!             features: &[],
 //!             variations: &[],
+//!             vertical_upright: false,
 //!         },
 //!      }],
 //!      select_font, // Selects fonts covering each cluster.
@@ -122,5 +123,6 @@ pub use analysis::{Analysis, AnalysisDataSources, CharInfo, object_replacement_l
 pub use analyzer::{AnalysisOptions, Analyzer, LineBreakConfig};
 pub use glyph::Glyph;
 pub use shape::atom::{Atom, Atoms, Grapheme, Graphemes, ShapedClusterGlyphs, ShapedSlice};
+pub use shape::VerticalOrientationClassifier;
 pub use shape::shaped_text::{FontMetrics, ShapedRun, ShapedText, VerticalAdvanceFeatures};
 pub use shape::shaper::{FontInstance, FontInstanceRef, FontSelection, FontSelector, ShapeOptions, Shaper};

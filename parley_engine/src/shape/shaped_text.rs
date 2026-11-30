@@ -324,17 +324,17 @@ impl ShapedText {
     /// vertically.
     ///
     /// A run shaped top-to-bottom already carries its advances and origins from
-    /// HarfRust. This pass keeps them and applies only the rules that
-    /// deliberately differ from the font: the advance cap for legacy CJK faces,
-    /// the missing-metric fallback, the recentring the cap needs, and the
-    /// `text-spacing-trim` blanks.
+    /// HarfRust. This pass keeps usable metrics and replaces only the ones a
+    /// font leaves as placeholders or omits, using the font-level values from
+    /// [`VerticalMetrics::prepare`](super::vertical_metrics::VerticalMetrics::prepare),
+    /// and records the `text-spacing-trim` blanks.
     pub fn apply_vertical_shaping_compatibility(
         &mut self,
         text: &str,
         orientation: TextOrientation,
     ) {
         let vertical_orientation = CodePointMapData::<VerticalOrientation>::new();
-        let runs: Vec<(usize, f32, Range<u32>, bool, FontMetrics)> = self
+        let runs: Vec<(usize, f32, Range<u32>, bool)> = self
             .runs
             .iter()
             .map(|run| {
@@ -343,12 +343,11 @@ impl ShapedText {
                     run.font_size,
                     run.shaped_clusters_range.clone(),
                     run.vertical_upright,
-                    run.font_metrics,
                 )
             })
             .collect();
 
-        for (run_index, (font_index, font_size, cluster_range, vertical_upright, font_metrics)) in
+        for (run_index, (font_index, font_size, cluster_range, vertical_upright)) in
             runs.iter().enumerate()
         {
             if !vertical_upright {
@@ -363,31 +362,20 @@ impl ShapedText {
                 continue;
             };
             let glyph_metrics = font_ref.glyph_metrics(Size::unscaled(), LocationRef::default());
-            let cap = upright_advance_cap(&font_ref, upem) * *font_size;
             let scale = *font_size / upem;
-            // A missing `vmtx` advance is a missing metric and advances one em;
-            // HarfRust substitutes ascent−descent instead, so restore that rule.
+            // Prepared once per run from the font's own facts. Everything below
+            // reads this result instead of re-checking which metrics are usable.
+            let vertical_metrics = super::vertical_metrics::prepare_cached(
+                font.data.id(),
+                font.index,
+                &font_ref,
+                upem,
+            );
             let vmtx = font_ref.vmtx().ok();
-            let vorg = font_ref.vorg().ok();
             let vmtx_advance =
                 |glyph_id: u32| vmtx.as_ref().and_then(|vmtx| vmtx.advance(GlyphId::new(glyph_id)));
-            let vmtx_side_bearing = |glyph_id: u32| {
-                vmtx.as_ref()
-                    .and_then(|vmtx| vmtx.side_bearing(GlyphId::new(glyph_id)))
-            };
-            let central_baseline_offset = ideographic_em_box_metrics(&font_ref, upem)
-                .map(|(_, center)| center)
-                .unwrap_or_else(|| {
-                    (font_metrics.ascent - font_metrics.descent)
-                        / (2.0 * (*font_size).max(f32::EPSILON))
-                });
-            let synthesized_origin =
-                centered_em_box_origin(1.0, central_baseline_offset) * *font_size;
-            let missing_vertical_origin = |glyph_id: u32| {
-                vorg.is_none()
-                    && vmtx_advance(glyph_id).is_none_or(|advance| advance == 0)
-                    && vmtx_side_bearing(glyph_id).is_none_or(|side_bearing| side_bearing == 0)
-            };
+            let usable_advance =
+                |glyph_id: u32| vmtx_advance(glyph_id).is_some_and(|advance| advance > 0);
 
             for cluster_index in cluster_range.clone() {
                 let cluster = self.shaped_clusters[cluster_index as usize];
@@ -412,19 +400,14 @@ impl ShapedText {
                 }
 
                 if cluster.has_inline_glyph() {
-                    let raw = cluster.advance;
-                    let has_metric = vmtx_advance(cluster.glyph_offset).is_some();
-                    let advance = if !has_metric || raw <= 0.0 {
-                        *font_size
+                    let glyph_id = GlyphId::new(cluster.glyph_offset);
+                    let (advance, origin) = if usable_advance(glyph_id.to_u32()) {
+                        (cluster.advance, cluster.vertical_origin)
                     } else {
-                        raw.min(cap)
-                    };
-                    let origin = if has_metric && raw > 0.0 {
-                        -(raw - advance) * 0.5
-                    } else if missing_vertical_origin(cluster.glyph_offset) {
-                        synthesized_origin
-                    } else {
-                        cluster.vertical_origin
+                        (
+                            vertical_metrics.advance(&font_ref, glyph_id) * scale,
+                            vertical_metrics.origin(&font_ref, glyph_id) * scale,
+                        )
                     };
                     let trim_blanks = if self.characters[cluster.chars_range().start as usize]
                         .flags
@@ -458,20 +441,20 @@ impl ShapedText {
                     let mut cluster_origin = 0.0;
                     let mut first_glyph = 0;
                     for (offset, glyph) in self.glyphs[start..end].iter_mut().enumerate() {
-                        let raw = glyph.vertical_advance;
-                        let has_metric = vmtx_advance(glyph.id).is_some();
-                        let capped = if !has_metric || raw <= 0.0 {
-                            *font_size
+                        let glyph_id = GlyphId::new(glyph.id);
+                        let glyph_advance = if usable_advance(glyph.id) {
+                            glyph.vertical_advance
                         } else {
-                            raw.min(cap)
+                            // HarfRust's y offset already contains its built-in
+                            // origin for the missing metric; replace it, do not
+                            // add the prepared origin on top.
+                            glyph.y = 0.0;
+                            glyph.vertical_origin =
+                                vertical_metrics.origin(&font_ref, glyph_id) * scale;
+                            vertical_metrics.advance(&font_ref, glyph_id) * scale
                         };
-                        if has_metric && raw > 0.0 {
-                            glyph.y -= (raw - capped) * 0.5;
-                        } else if missing_vertical_origin(glyph.id) {
-                            glyph.vertical_origin = synthesized_origin;
-                        }
-                        glyph.vertical_advance = capped;
-                        advance += capped;
+                        glyph.vertical_advance = glyph_advance;
+                        advance += glyph_advance;
                         if offset == 0 {
                             first_origin = glyph.y + glyph.vertical_origin;
                             cluster_origin = glyph.vertical_origin;
@@ -557,10 +540,13 @@ impl ShapedText {
             if upem <= 0.0 {
                 continue;
             }
-            let vmtx = font_ref.vmtx().ok();
-            let vorg = font_ref.vorg().ok();
             let glyph_metrics = font_ref.glyph_metrics(Size::unscaled(), LocationRef::default());
-            let advance_cap = upright_advance_cap(&font_ref, upem);
+            let vertical_metrics = super::vertical_metrics::prepare_cached(
+                font.data.id(),
+                font.index,
+                &font_ref,
+                upem,
+            );
 
             // Centre of the glyph's ink measured from the start of its advance
             // box, as a fraction of that advance, along the axis it will be
@@ -569,30 +555,11 @@ impl ShapedText {
                 let glyph_id = GlyphId::new(glyph_id);
                 let bounds = glyph_metrics.bounds(glyph_id)?;
                 if vertical {
-                    let vmtx = vmtx.as_ref()?;
-                    let raw_advance = vmtx.advance(glyph_id)? as f32;
-                    // The same ink-based cap, zero fallback and recentring as the
-                    // vertical compatibility pass, so the ink is classified in the
-                    // box it will actually be painted in.
-                    let advance = if raw_advance > 0.0 {
-                        (raw_advance / upem).min(advance_cap) * upem
-                    } else {
-                        // The same missing-metric fallback as the vertical
-                        // compatibility pass: one em, ink on the box top.
-                        upem
-                    };
-                    // Distance from the top of the advance box to the glyph
-                    // origin, in font units — the same `VORG`/top-side-bearing
-                    // rule the vertical compatibility pass uses.
-                    let mut origin = if let Some(vorg) = &vorg {
-                        vorg.vertical_origin_y(glyph_id) as f32
-                    } else {
-                        let top_side_bearing = vmtx.side_bearing(glyph_id)? as f32;
-                        bounds.y_max + top_side_bearing
-                    };
-                    if raw_advance > 0.0 {
-                        origin -= (raw_advance - advance) / 2.0;
-                    }
+                    // The same prepared advance and origin the compatibility
+                    // pass applies, so the ink is classified in the box it will
+                    // actually be painted in.
+                    let advance = vertical_metrics.advance(&font_ref, glyph_id);
+                    let origin = vertical_metrics.origin(&font_ref, glyph_id);
                     let centre = origin - (bounds.y_min + bounds.y_max) / 2.0;
                     Some(centre / advance)
                 } else {
@@ -1038,34 +1005,12 @@ fn horizontal_trim_blanks(
 ///
 /// The vertical origin is the pen position, measured downwards. Font bounds
 /// use a Y-up coordinate system, so the ink's top is `origin - y_max`.
-/// The largest upright vertical advance a font needs, in ems. Prefer the
-/// ideographic em-box height from the font's horizontal BASE axis; if those
-/// edges are unavailable, use a representative ideograph's ink plus padding.
-/// The cap is never below one em.
-fn upright_advance_cap(font_ref: &skrifa::raw::FontRef<'_>, upem: f32) -> f32 {
-    const PADDING: f32 = 0.05;
-    ideographic_em_box_metrics(font_ref, upem)
-        .map(|(height, _)| height)
-        .or_else(|| {
-            font_ref
-                .charmap()
-                .map('水')
-                .and_then(|glyph_id| {
-                    font_ref
-                        .glyph_metrics(Size::unscaled(), LocationRef::default())
-                        .bounds(glyph_id)
-                })
-                .map(|bounds| (bounds.y_max - bounds.y_min) / upem + PADDING)
-        })
-        .map_or(1.0, |advance| advance.max(1.0))
-}
-
 /// The vertical size and center of the ideographic em-box, from the horizontal
 /// BASE axis's bottom (`ideo`) and top (`idtp`) coordinates. These coordinates
 /// are script-specific, so prefer Han data for `水`, then the default record,
 /// and finally the first script record. The center is relative to the alphabetic
 /// baseline, positive in the font's Y-up coordinates.
-fn ideographic_em_box_metrics(
+pub(crate) fn ideographic_em_box_metrics(
     font_ref: &skrifa::raw::FontRef<'_>,
     upem: f32,
 ) -> Option<(f32, f32)> {
@@ -1107,11 +1052,6 @@ fn ideographic_em_box_metrics(
     let height = (top - bottom) / upem;
     let center = (top + bottom) / (2.0 * upem);
     (height > 0.0).then_some((height, center))
-}
-
-/// Place the em-box's center at the center of the vertical advance cell.
-fn centered_em_box_origin(advance: f32, central_baseline_offset: f32) -> f32 {
-    advance * 0.5 + central_baseline_offset
 }
 
 fn vertical_trim_blanks(
@@ -1299,34 +1239,10 @@ mod tests {
         shape::CharCluster,
     };
 
-    use super::{
-        ShapedText, centered_em_box_origin, ideographic_em_box_metrics, upright_advance_cap,
-    };
+    use super::ShapedText;
 
     const ROBOTO: &[u8] =
         include_bytes!("../../../parley_dev/assets/fonts/roboto_fonts/Roboto-Regular.ttf");
-    const NOTO_CJK: &[u8] =
-        include_bytes!("../../../parley_dev/assets/fonts/noto_fonts/NotoSansCJKsc-Regular-subset.otf");
-
-    #[test]
-    fn upright_advance_cap_uses_the_base_ideographic_em_box() {
-        use skrifa::raw::TableProvider as _;
-
-        let font = skrifa::raw::FontRef::from_index(NOTO_CJK, 0).expect("parse Noto CJK subset");
-        let upem = font.head().expect("head table").units_per_em() as f32;
-        let (height, center) = ideographic_em_box_metrics(&font, upem).expect("BASE em-box");
-        assert!((height - 1.0).abs() < f32::EPSILON);
-        assert!((center - 0.38).abs() < f32::EPSILON);
-        assert_eq!(upright_advance_cap(&font, upem), 1.0);
-    }
-
-    #[test]
-    fn synthesized_vertical_origin_centers_em_box_in_the_cell() {
-        let upem = 256.0;
-        let central_baseline_offset = (227.0 - 63.0) / (2.0 * upem);
-        let origin = centered_em_box_origin(1.0, central_baseline_offset);
-        assert!((origin - central_baseline_offset - 0.5).abs() < f32::EPSILON);
-    }
 
     const NOTO_KUFI_ARABIC: &[u8] =
         include_bytes!("../../../parley_dev/assets/fonts/noto_fonts/NotoKufiArabic-Regular.otf");

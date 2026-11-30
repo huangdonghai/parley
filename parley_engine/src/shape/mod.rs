@@ -8,6 +8,7 @@ mod cache;
 mod cluster;
 mod data;
 mod orientation;
+pub(crate) mod vertical_metrics;
 pub(crate) mod shaped_text;
 pub(crate) mod shaper;
 

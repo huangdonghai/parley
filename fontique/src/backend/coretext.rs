@@ -6,7 +6,7 @@ use super::{
     scan,
 };
 use alloc::format;
-use alloc::string::ToString;
+use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ptr::{null, null_mut};
@@ -41,6 +41,11 @@ pub(crate) struct SystemFonts {
 }
 
 impl SystemFonts {
+    /// The best localized display name for a family, when the backend keeps one.
+    pub(crate) fn display_name(&self, _id: FamilyId) -> Option<String> {
+        None
+    }
+
     pub(crate) fn new() -> Self {
         let scanned = scan_system_fonts().unwrap_or_default();
         let name_map = scanned.family_names;

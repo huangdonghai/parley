@@ -47,6 +47,11 @@ pub(crate) struct SystemFonts {
 }
 
 impl SystemFonts {
+    /// The best localized display name for a family, when the backend keeps one.
+    pub(crate) fn display_name(&self, _id: FamilyId) -> Option<String> {
+        None
+    }
+
     pub(crate) fn new() -> Self {
         let android_root: String = std::env::var("ANDROID_ROOT").unwrap_or("/system".to_string());
 

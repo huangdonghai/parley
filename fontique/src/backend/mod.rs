@@ -47,8 +47,9 @@ pub(crate) use system::SystemFonts;
 ))]
 mod system {
     #[cfg(feature = "system")]
-    use super::{FallbackKey, FamilyId, FamilyInfo};
-    use super::{FamilyNameMap, GenericFamilyMap};
+    use super::{FallbackKey, FamilyInfo};
+    use super::{FamilyId, FamilyNameMap, GenericFamilyMap};
+    use alloc::string::String;
     use alloc::sync::Arc;
 
     #[derive(Default)]
@@ -60,6 +61,12 @@ mod system {
     impl SystemFonts {
         pub(crate) fn new() -> Self {
             Self::default()
+        }
+
+        /// The best localized display name for a family, when the backend
+        /// keeps one.
+        pub(crate) fn display_name(&self, _id: FamilyId) -> Option<String> {
+            None
         }
 
         #[cfg(feature = "system")]

@@ -131,6 +131,12 @@ impl Collection {
         self.inner.family_name(id)
     }
 
+    /// The system font collection's localized display name for the family,
+    /// when the id belongs to it. Registered (app) fonts have none.
+    pub fn system_display_name(&mut self, id: FamilyId) -> Option<String> {
+        self.inner.system_display_name(id)
+    }
+
     /// Returns the family object for the given family identifier.
     pub fn family(&mut self, id: FamilyId) -> Option<FamilyInfo> {
         self.inner.family(id)
@@ -352,6 +358,21 @@ impl Inner {
                     .and_then(|sys| sys.family_names.get_by_id(id))
             })
             .map(|name| name.name())
+    }
+
+    /// The system backend's localized display name for the family, when it
+    /// keeps one. Registered (app) fonts fall back to their name table.
+    pub fn system_display_name(&mut self, id: FamilyId) -> Option<String> {
+        #[cfg(feature = "system")]
+        {
+            let system = self.system.as_ref()?;
+            system.fonts.lock().unwrap().display_name(id)
+        }
+        #[cfg(not(feature = "system"))]
+        {
+            let _ = id;
+            None
+        }
     }
 
     /// Returns the family object for the given family identifier.

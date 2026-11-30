@@ -601,6 +601,11 @@ pub(crate) struct SystemFonts {
 unsafe impl Send for SystemFonts {}
 
 impl SystemFonts {
+    /// The best localized display name for a family, when the backend keeps one.
+    pub(crate) fn display_name(&self, _id: FamilyId) -> Option<String> {
+        None
+    }
+
     pub(crate) fn new() -> Self {
         // We couldn't find the fontconfig library; maybe it doesn't exist. Just
         // return a `SystemFonts` with no `config`. All our methods will return

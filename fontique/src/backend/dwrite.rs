@@ -46,6 +46,9 @@ const DEFAULT_GENERIC_FAMILIES: &[(GenericFamily, &[&str])] = &[
 pub(crate) struct SystemFonts {
     pub(crate) name_map: Arc<FamilyNameMap>,
     pub(crate) generic_families: Arc<GenericFamilyMap>,
+    /// The best localized family name per family, for callers that must not
+    /// pay the cost of instantiating every family.
+    display_names: HashMap<FamilyId, String>,
     source_cache: SourcePathMap,
     family_map: HashMap<FamilyId, Option<FamilyInfo>>,
     dwrite_fonts: DWriteSystemFonts,
@@ -55,14 +58,18 @@ impl SystemFonts {
     pub(crate) fn new() -> Self {
         let dwrite_fonts = DWriteSystemFonts::new(false).unwrap();
         let mut name_map = FamilyNameMap::default();
+        let mut display_names = HashMap::default();
         for family in dwrite_fonts.families() {
             if let Some(names) = family.names() {
-                let [first_name, other_names @ ..] = names.as_slice() else {
+                let Some((_, first_name)) = names.first() else {
                     continue;
                 };
                 let id = name_map.get_or_insert(first_name).id();
-                for other_name in other_names {
+                for (_, other_name) in &names[1..] {
                     name_map.add_alias(id, other_name);
+                }
+                if let Some(display) = pick_display_name(&names) {
+                    display_names.insert(id, display);
                 }
                 // CSS `local()` resolves a font by family name, full name or
                 // PostScript name. DirectWrite only reports the family names, so
@@ -86,11 +93,17 @@ impl SystemFonts {
         }
         Self {
             name_map: Arc::new(name_map),
+            display_names,
             generic_families: Arc::new(generic_families),
             source_cache: SourcePathMap::default(),
             family_map: HashMap::default(),
             dwrite_fonts,
         }
+    }
+
+    /// The best localized display name for a family, without instantiating it.
+    pub(crate) fn display_name(&self, id: FamilyId) -> Option<String> {
+        self.display_names.get(&id).cloned()
     }
 
     pub(crate) fn family(&mut self, id: FamilyId) -> Option<FamilyInfo> {
@@ -260,12 +273,14 @@ impl DWriteSystemFonts {
 struct DWriteFontFamily(IDWriteFontFamily);
 
 impl DWriteFontFamily {
-    fn names(&self) -> Option<Vec<String>> {
+    /// Every family name DirectWrite reports, as (locale, name) pairs.
+    fn names(&self) -> Option<Vec<(String, String)>> {
         let mut names = vec![];
         unsafe {
             let family_names = self.0.GetFamilyNames().ok()?;
             let count = family_names.GetCount();
             let mut buf = vec![];
+            let mut locale_buf = vec![];
             for i in 0..count {
                 let Ok(len) = family_names.GetStringLength(i) else {
                     continue;
@@ -276,7 +291,20 @@ impl DWriteFontFamily {
                     continue;
                 }
                 buf.pop();
-                names.push(String::from_utf16_lossy(&buf));
+                let locale = match family_names.GetLocaleNameLength(i) {
+                    Ok(locale_len) => {
+                        locale_buf.clear();
+                        locale_buf.resize(locale_len as usize + 1, 0);
+                        if family_names.GetLocaleName(i, &mut locale_buf).is_err() {
+                            String::new()
+                        } else {
+                            locale_buf.pop();
+                            String::from_utf16_lossy(&locale_buf)
+                        }
+                    }
+                    Err(_) => String::new(),
+                };
+                names.push((locale, String::from_utf16_lossy(&buf)));
             }
         }
         Some(names)
@@ -343,6 +371,29 @@ fn first_string(strings: &IDWriteLocalizedStrings) -> Option<String> {
         buf.pop();
         Some(String::from_utf16_lossy(&buf))
     }
+}
+
+/// Picks a family's display name: Simplified Chinese first, then Traditional
+/// Chinese, Japanese and English.
+fn pick_display_name(names: &[(String, String)]) -> Option<String> {
+    fn rank(locale: &str) -> u8 {
+        let locale = locale.to_ascii_lowercase();
+        if locale.starts_with("zh-cn") || locale.starts_with("zh-hans") {
+            0
+        } else if locale.starts_with("zh") {
+            1
+        } else if locale.starts_with("ja") {
+            2
+        } else if locale.starts_with("en") {
+            3
+        } else {
+            4
+        }
+    }
+    names
+        .iter()
+        .min_by_key(|(locale, _)| rank(locale))
+        .map(|(_, name)| name.clone())
 }
 
 // Note, this is a font face. We don't care about the font.

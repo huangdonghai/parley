@@ -302,12 +302,20 @@ fn shape_segment(
     // `shaped_text`.
     let mut shape_run = |font: &FontInstance, features: &[FontFeature], range: TextRange| {
         scx.features.clear();
-        scx.features.extend(features.iter().map(|feature| {
-            harfrust::Feature::new(
+        scx.features.extend(features.iter().filter_map(|feature| {
+            // Rotated runs (and sideways text) use horizontal metrics and
+            // composition; vertical substitution features must not rewrite
+            // their glyphs. Jin (CSS Writing Modes 3 5.1.1).
+            if !options.vertical_upright
+                && matches!(&feature.tag.to_bytes(), b"vert" | b"vrt2")
+            {
+                return None;
+            }
+            Some(harfrust::Feature::new(
                 harfrust::Tag::new(&feature.tag.to_bytes()),
                 feature.value as u32,
                 ..,
-            )
+            ))
         }));
         // TODO: How do we want to handle errors like this?
         let font_ref =

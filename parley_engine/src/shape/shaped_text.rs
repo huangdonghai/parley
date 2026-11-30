@@ -1257,23 +1257,75 @@ fn horizontal_trim_blanks(
 ///
 /// The vertical origin is the pen position, measured downwards. Font bounds
 /// use a Y-up coordinate system, so the ink's top is `origin - y_max`.
-/// The largest upright vertical advance a font needs, in ems: the ink height
-/// of a representative ideograph plus a little padding, and never below one em.
-///
-/// `水` has a long vertical stroke and side strokes, so its ink stands in for
-/// the ideographs a page sets. Legacy CJK fonts pad their vmtx advances up to
-/// their line height (STZhongsong 1.325em against 0.94em of ink); fonts drawn
-/// taller than one em (仲春仿宋 1.059em against 1.03em of ink) keep their own
-/// advance under this cap.
+/// The largest upright vertical advance a font needs, in ems. Prefer the
+/// ideographic em-box height from the font's horizontal BASE axis; if those
+/// edges are unavailable, use a representative ideograph's ink plus padding.
+/// The cap is never below one em.
 fn upright_advance_cap(font_ref: &skrifa::raw::FontRef<'_>, upem: f32) -> f32 {
     const PADDING: f32 = 0.05;
-    let ink = font_ref.charmap().map('水').and_then(|glyph_id| {
-        font_ref
-            .glyph_metrics(Size::unscaled(), LocationRef::default())
-            .bounds(glyph_id)
-            .map(|bounds| (bounds.y_max - bounds.y_min) / upem)
-    });
-    ink.map_or(1.0, |ink| (ink + PADDING).max(1.0))
+    ideographic_em_box_height(font_ref, upem)
+        .or_else(|| {
+            font_ref
+                .charmap()
+                .map('水')
+                .and_then(|glyph_id| {
+                    font_ref
+                        .glyph_metrics(Size::unscaled(), LocationRef::default())
+                        .bounds(glyph_id)
+                })
+                .map(|bounds| (bounds.y_max - bounds.y_min) / upem + PADDING)
+        })
+        .map_or(1.0, |advance| advance.max(1.0))
+}
+
+/// The vertical size of the ideographic em-box, from the horizontal BASE
+/// axis's bottom (`ideo`) and top (`idtp`) coordinates. These coordinates are
+/// script-specific, so prefer Han data for the representative ideograph `水`,
+/// then the default record, and finally the first script record.
+fn ideographic_em_box_height(
+    font_ref: &skrifa::raw::FontRef<'_>,
+    upem: f32,
+) -> Option<f32> {
+    use skrifa::Tag;
+
+    if upem <= 0.0 {
+        return None;
+    }
+    let base = font_ref.base().ok()?;
+    let axis = base.horiz_axis()?.ok()?;
+    let tag_list = axis.base_tag_list()?.ok()?;
+    let script_list = axis.base_script_list().ok()?;
+    let tags = tag_list.baseline_tags();
+    let ideo_index = tags.iter().position(|tag| tag.get() == Tag::new(b"ideo"))?;
+    let idtp_index = tags.iter().position(|tag| tag.get() == Tag::new(b"idtp"));
+
+    let records = script_list.base_script_records();
+    let script_record = records
+        .iter()
+        .find(|record| record.base_script_tag() == Tag::new(b"hani"))
+        .or_else(|| {
+            records
+                .iter()
+                .find(|record| record.base_script_tag() == Tag::new(b"DFLT"))
+        })
+        .or_else(|| records.first())?;
+    let script = script_record
+        .base_script(script_list.offset_data())
+        .ok()?;
+    let values = script.base_values()?.ok()?;
+    let coordinate = |index: usize| {
+        let coord = values.base_coords().get(index).ok()?;
+        (coord.base_coord_format() == 1).then(|| i32::from(coord.coordinate()))
+    };
+    let bottom = coordinate(ideo_index)?;
+    let top = if let Some(index) = idtp_index {
+        coordinate(index)?
+    } else {
+        // OpenType derives a missing em-box top from ideo + unitsPerEm.
+        return Some(1.0);
+    };
+    let height = (top - bottom) as f32 / upem;
+    (height > 0.0).then_some(height)
 }
 
 fn vertical_trim_blanks(
@@ -1540,7 +1592,10 @@ mod tests {
         shape::CharCluster,
     };
 
-    use super::{ShapedText, VerticalAdvanceFeatures, vertical_advance_deltas};
+    use super::{
+        ShapedText, VerticalAdvanceFeatures, ideographic_em_box_height, upright_advance_cap,
+        vertical_advance_deltas,
+    };
 
     /// `vhal` is the only place a font can offer the half-width vertical
     /// punctuation `text-spacing-trim` asks for, and HarfRust never applies it
@@ -1585,6 +1640,18 @@ mod tests {
 
     const ROBOTO: &[u8] =
         include_bytes!("../../../parley_dev/assets/fonts/roboto_fonts/Roboto-Regular.ttf");
+    const NOTO_CJK: &[u8] =
+        include_bytes!("../../../parley_dev/assets/fonts/noto_fonts/NotoSansCJKsc-Regular-subset.otf");
+
+    #[test]
+    fn upright_advance_cap_uses_the_base_ideographic_em_box() {
+        use skrifa::raw::TableProvider as _;
+
+        let font = skrifa::raw::FontRef::from_index(NOTO_CJK, 0).expect("parse Noto CJK subset");
+        let upem = font.head().expect("head table").units_per_em() as f32;
+        assert_eq!(ideographic_em_box_height(&font, upem), Some(1.0));
+        assert_eq!(upright_advance_cap(&font, upem), 1.0);
+    }
 
     #[test]
     fn vertical_metrics_cache_distinguishes_width_features() {

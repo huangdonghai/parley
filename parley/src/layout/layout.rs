@@ -70,30 +70,11 @@ impl<B: Brush> Layout<B> {
         self.data.sideways = sideways;
     }
 
-    /// Resolve upright clusters by their font's vertical metrics.
+    /// Apply the compatibility rules to upright runs shaped vertically.
     ///
-    /// A vertical writing mode advances upright text down the column by the font's vertical
-    /// advances, not by the horizontal advances shaping produced, so line breaking, decoration
-    /// placement and hit testing only agree with what is painted when it is told (CSS Writing
-    /// Modes 3 5.1.1). The same pass records every upright glyph's vertical origin for painting.
-    /// `text` is the layout's source text and `orientation` decides which characters are upright:
-    /// `upright` keeps everything upright, `sideways` rotates everything, and the initial
-    /// `mixed` follows UAX #50.
-    ///
-    /// Call before [`Layout::break_all_lines`] or [`Layout::break_lines`], and only for a
-    /// vertical writing mode — see [`Layout::set_vertical`] for the line box sizing that goes
-    /// with it.
-    pub fn set_vertical_advances(&mut self, text: &str, orientation: TextOrientation) {
-        self.data
-            .shaped_text
-            .set_vertical_advances(text, orientation);
-    }
-
-    /// Apply the compatibility rules to upright runs shaped top-to-bottom.
-    ///
-    /// Use this instead of [`Layout::set_vertical_advances`] when the layout was
-    /// marked vertical before shaping, so upright runs already carry their
-    /// vertical advances and origins from HarfRust.
+    /// Mark the layout vertical with [`Layout::set_vertical`] before shaping so
+    /// upright runs carry advances and origins from HarfRust. Call this pass
+    /// after shaping and before breaking lines.
     pub fn apply_vertical_shaping_compatibility(
         &mut self,
         text: &str,
@@ -107,8 +88,7 @@ impl<B: Brush> Layout<B> {
     /// Zero the advance of every cluster that starts inside one of `ranges`.
     ///
     /// Ruby annotations and other text that is drawn but does not take room in the line are
-    /// laid out by zeroing their advances before breaking. Like
-    /// [`Layout::set_vertical_advances`], this has to be called before the lines are broken.
+    /// laid out by zeroing their advances before breaking. Call this before the lines are broken.
     pub fn clear_advances(&mut self, text: &str, ranges: &[std::ops::Range<usize>]) {
         self.data.shaped_text.clear_advances(text, ranges);
     }
@@ -133,8 +113,9 @@ impl<B: Brush> Layout<B> {
 
     /// Number of runs shaped top-to-bottom as upright vertical text.
     ///
-    /// Test and diagnostic aid: a vertical layout takes the native path only
-    /// when this is non-zero, and the legacy path leaves it at zero.
+    /// Test and diagnostic aid: upright vertical text must take that shaping
+    /// path, and a layout with none either is horizontal or only has sideways
+    /// text.
     #[doc(hidden)]
     pub fn vertical_upright_runs(&self) -> usize {
         self.data

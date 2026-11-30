@@ -198,8 +198,13 @@ fn vertical_metrics_are_scaled_per_run() {
     )));
     builder.push(StyleProperty::FontSize(16.0), 0..1);
     builder.push(StyleProperty::FontSize(32.0), 1..2);
-    let mut layout = builder.build(text);
-    layout.set_vertical_advances(text, TextOrientation::Upright);
+    builder.push_default(StyleProperty::TextOrientation(TextOrientation::Upright));
+    // The writing mode has to be known before shaping so upright runs are shaped
+    // top-to-bottom; `LayoutData::clear` preserves these flags across the build.
+    let mut layout = Layout::new();
+    layout.set_vertical(true);
+    builder.build_into(&mut layout, text);
+    layout.apply_vertical_shaping_compatibility(text, TextOrientation::Upright);
     layout.break_all_lines(None);
 
     let mut ratios = Vec::new();

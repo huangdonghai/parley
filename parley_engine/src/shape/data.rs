@@ -185,8 +185,7 @@ pub struct ShapedCluster {
 
     /// Advance along the current inline axis.
     ///
-    /// This is horizontal by default and vertical for upright clusters after
-    /// [`ShapedText::set_vertical_advances`](crate::ShapedText::set_vertical_advances).
+    /// This is vertical for clusters shaped upright in vertical text, and horizontal otherwise.
     pub advance: f32,
 
     /// Vertical origin of the cluster's first glyph in layout units.
@@ -201,18 +200,15 @@ pub struct ShapedCluster {
 
     /// Horizontal advance of an inlined single-glyph cluster.
     ///
-    /// [`Self::advance`] is the advance along the current inline axis, so it is vertical after
-    /// `ShapedText::set_vertical_advances` for upright clusters. Painting still needs the glyph's
-    /// horizontal extent for the block axis.
+    /// For upright clusters, [`Self::advance`] is the vertical advance, but painting still
+    /// needs the glyph's horizontal extent for the block axis.
     pub horizontal_advance: f32,
 
     /// The glyph's leading whitespace along the active inline axis, in layout
     /// units, measured from its ink bounds.
     ///
-    /// This is horizontal at shaping time. For upright clusters in a vertical
-    /// layout, [`ShapedText::set_vertical_advances`](crate::ShapedText::set_vertical_advances)
-    /// replaces it with the top blank measured against the vertical origin and
-    /// advance.
+    /// For upright clusters the [compatibility pass](crate::ShapedText::apply_vertical_shaping_compatibility)
+    /// measures this blank against the vertical origin and advance.
     pub(crate) trim_leading_blank: f32,
 
     /// The glyph's trailing whitespace along the active inline axis, in layout

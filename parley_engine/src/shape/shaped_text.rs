@@ -401,7 +401,9 @@ impl ShapedText {
 
                 if cluster.has_inline_glyph() {
                     let glyph_id = GlyphId::new(cluster.glyph_offset);
-                    let (advance, origin) = if usable_advance(glyph_id.to_u32()) {
+                    let (advance, origin) = if usable_advance(glyph_id.to_u32())
+                        && !vertical_metrics.corrects(&font_ref, glyph_id)
+                    {
                         (cluster.advance, cluster.vertical_origin)
                     } else {
                         (
@@ -442,7 +444,9 @@ impl ShapedText {
                     let mut first_glyph = 0;
                     for (offset, glyph) in self.glyphs[start..end].iter_mut().enumerate() {
                         let glyph_id = GlyphId::new(glyph.id);
-                        let glyph_advance = if usable_advance(glyph.id) {
+                        let glyph_advance = if usable_advance(glyph.id)
+                            && !vertical_metrics.corrects(&font_ref, glyph_id)
+                        {
                             glyph.vertical_advance
                         } else {
                             // HarfRust's y offset already contains its built-in

@@ -65,6 +65,11 @@ pub(crate) struct VerticalMetrics {
     pub(crate) center: f32,
     /// Advance for glyphs whose `vmtx` entry is missing or a placeholder.
     pub(crate) default_advance: f32,
+    /// Target advance for a font whose oversized `vmtx` advances are confirmed
+    /// to be DTP line-height padding rather than the intended cell height.
+    ///
+    /// `None` keeps the font's advances as declared.
+    oversize_target: Option<f32>,
     /// Where `center` came from.
     #[allow(dead_code, reason = "diagnostic")]
     pub(crate) center_source: CenterSource,
@@ -77,6 +82,36 @@ pub(crate) struct VerticalMetrics {
 #[allow(dead_code, reason = "screening policy applies once per-font rules are confirmed")]
 pub(crate) fn oversize_candidate(advance: f32, reference: f32) -> bool {
     reference > 0.0 && advance >= 1.25 * reference
+}
+
+/// Whether a font's `vmtx` advance is its horizontal line height copied into
+/// the vertical direction.
+///
+/// Some DTP-oriented CJK fonts build the vertical metric from the horizontal
+/// `hhea` line box: every glyph gets the same advance `ascender - descender`,
+/// and the origin is `ascender` (so `yMax + topSideBearing` lands on the same
+/// value for different glyphs). That describes line spacing, not the
+/// ideographic cell.
+///
+/// The rule only fires when the sampled advances and origins agree on exactly
+/// those two values. A font whose vertical metrics follow the glyphs, or that
+/// provides `VORG`, is left alone even when its advance is large.
+fn line_height_padding_target(
+    advance: f32,
+    origin: f32,
+    hhea_ascent: f32,
+    hhea_height: f32,
+    em_box_height: f32,
+    upem: f32,
+) -> Option<f32> {
+    if upem <= 0.0 || em_box_height <= 0.0 {
+        return None;
+    }
+    let tolerance = 0.02 * upem;
+    if (advance - hhea_height).abs() > tolerance || (origin - hhea_ascent).abs() > tolerance {
+        return None;
+    }
+    oversize_candidate(advance, em_box_height).then_some(em_box_height)
 }
 
 impl VerticalMetrics {
@@ -201,13 +236,64 @@ impl VerticalMetrics {
         let default_advance = common_advance(&common_advances, upem)
             .or_else(|| em_box_height.map(|height| height * upem))
             .unwrap_or(upem);
+        // A shared advance/origin sampled from ordinary glyphs, checked against
+        // the horizontal line box, is evidence that `vmtx` is line-height
+        // padding rather than a glyph cell.
+        let oversize_target = {
+            let sampled_cells: Vec<(f32, f32)> = samples
+                .iter()
+                .filter(|glyph| fullwidth(**glyph))
+                .filter_map(|glyph| {
+                    let advance = advance_of(*glyph).filter(|advance| *advance > 0)?;
+                    let origin = origin_of(*glyph)?;
+                    Some((f32::from(advance), origin))
+                })
+                .collect();
+            let target = || -> Option<f32> {
+                if sampled_cells.len() < 4 || vorg.is_some() {
+                    return None;
+                }
+                let advance = common_value(sampled_cells.iter().map(|(advance, _)| *advance), upem)?;
+                let origin = common_value(sampled_cells.iter().map(|(_, origin)| *origin), upem)?;
+                let hhea = font_ref.hhea().ok()?;
+                let hhea_ascent = f32::from(i16::from(hhea.ascender()));
+                let hhea_height =
+                    hhea_ascent - f32::from(i16::from(hhea.descender()));
+                let em_height = em_box_height
+                    .map(|height| height * upem)
+                    .or_else(|| {
+                        font_ref.os2().ok().and_then(|os2| {
+                            let height = f32::from(i16::from(os2.s_typo_ascender()))
+                                - f32::from(i16::from(os2.s_typo_descender()));
+                            (height > 0.0).then_some(height)
+                        })
+                    })
+                    .unwrap_or(upem);
+                line_height_padding_target(advance, origin, hhea_ascent, hhea_height, em_height, upem)
+            };
+            target()
+        };
 
         Self {
             em_box_height,
             center,
             default_advance,
+            oversize_target,
             center_source,
         }
+    }
+
+    /// Whether this glyph's declared advance is replaced by the confirmed target.
+    pub(crate) fn corrects(&self, font_ref: &FontRef<'_>, glyph: GlyphId) -> bool {
+        let Some(target) = self.oversize_target else {
+            return false;
+        };
+        font_ref
+            .vmtx()
+            .ok()
+            .and_then(|vmtx| vmtx.advance(glyph))
+            .filter(|advance| *advance > 0)
+            .is_some_and(|advance| oversize_candidate(f32::from(advance), target))
     }
 
     /// The glyph's vertical advance in font units.
@@ -222,7 +308,11 @@ impl VerticalMetrics {
             .and_then(|vmtx| vmtx.advance(glyph))
             .filter(|advance| *advance > 0)
         {
-            return f32::from(advance);
+            let advance = f32::from(advance);
+            return match self.oversize_target {
+                Some(target) if oversize_candidate(advance, target) => target,
+                _ => advance,
+            };
         }
         self.default_advance
     }
@@ -252,7 +342,18 @@ impl VerticalMetrics {
                     .ok()
                     .and_then(|vmtx| vmtx.side_bearing(glyph)),
             ) {
-                return bounds.y_max + f32::from(side_bearing);
+                let mut origin = bounds.y_max + f32::from(side_bearing);
+                if self.corrects(font_ref, glyph) {
+                    let raw = f32::from(
+                        font_ref
+                            .vmtx()
+                            .ok()
+                            .and_then(|vmtx| vmtx.advance(glyph))
+                            .unwrap_or_default(),
+                    );
+                    origin -= (raw - self.oversize_target.unwrap_or(raw)) / 2.0;
+                }
+                return origin;
             }
         }
         self.center + self.advance(font_ref, glyph) / 2.0
@@ -318,6 +419,20 @@ fn consistent_center(cells: &[f32], upem: f32) -> Option<f32> {
         return None;
     }
     Some(cells.iter().sum::<f32>() / cells.len() as f32)
+}
+
+/// The value several ordinary glyphs agree on, if any.
+fn common_value(values: impl Iterator<Item = f32>, upem: f32) -> Option<f32> {
+    let values: Vec<f32> = values.collect();
+    if values.len() < 4 || upem <= 0.0 {
+        return None;
+    }
+    let min = values.iter().copied().fold(f32::INFINITY, f32::min);
+    let max = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    if max - min > 0.02 * upem {
+        return None;
+    }
+    Some(values.iter().sum::<f32>() / values.len() as f32)
 }
 
 /// The advance several ordinary glyphs agree on, if any.
@@ -395,5 +510,24 @@ mod tests {
         assert!(!oversize_candidate(1.249, 1.0));
         assert!(oversize_candidate(1.250, 1.0));
         assert!(!oversize_candidate(1.32, 1.25));
+    }
+
+    #[test]
+    fn line_height_padding_is_detected_from_metrics_not_names() {
+        // STSong: advance 1301, origin 986, hhea ascent 986/-315, typo 1000.
+        assert_eq!(
+            super::line_height_padding_target(1301.0, 986.0, 986.0, 1301.0, 1000.0, 1000.0),
+            Some(1000.0)
+        );
+        // A cell-following font whose origin varies with the glyph does not fire.
+        assert_eq!(
+            super::line_height_padding_target(1301.0, 900.0, 986.0, 1301.0, 1000.0, 1000.0),
+            None
+        );
+        // A legitimate larger cell stays below the screening threshold.
+        assert_eq!(
+            super::line_height_padding_target(1250.0, 1100.0, 1100.0, 1250.0, 1250.0, 1000.0),
+            None
+        );
     }
 }

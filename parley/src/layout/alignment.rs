@@ -122,7 +122,14 @@ pub(crate) fn align<B: Brush>(
         (0..layout_ref.data.lines.len())
             .map(|index| {
                 let data = &layout_ref.data.lines[index];
-                if is_rtl || !data.end_hanging {
+                // Interior `text-spacing-trim` narrows the painted line without
+                // showing in the breaker's advance, so reconstruct the advance
+                // from the runs for every LTR line. Lines with hanging start
+                // punctuation keep the breaker's convention.
+                if is_rtl
+                    || data.force_justify
+                    || (data.metrics.start_hanging_advance != 0.0 && !data.end_hanging)
+                {
                     return None;
                 }
                 let line = Line {
@@ -157,7 +164,12 @@ pub(crate) fn align<B: Brush>(
     let mut custom_width_expansions = Vec::new();
     for (index, line) in layout.data.lines.iter_mut().enumerate() {
         if let Some(advance) = visual_advances[index] {
-            line.metrics.advance = advance;
+            // The reconstruction only exists to take away the width that
+            // text-spacing-trim removed; never use it to widen a line whose
+            // advance the caller set for its own purposes.
+            if line.end_hanging || advance < line.metrics.advance {
+                line.metrics.advance = advance;
+            }
         }
 
         let indent = line.metrics.indent;

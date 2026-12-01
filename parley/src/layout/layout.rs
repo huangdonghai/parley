@@ -245,6 +245,16 @@ impl<B: Brush> Layout<B> {
         self.data.height = height;
     }
 
+    /// Set the inline alignment range and natural advance of a positioned line fragment.
+    #[doc(hidden)]
+    pub fn set_line_inline_geometry(&mut self, index: usize, min: f32, max: f32, advance: f32) {
+        if let Some(line) = self.data.lines.get_mut(index) {
+            line.metrics.inline_min_coord = min;
+            line.metrics.inline_max_coord = max;
+            line.metrics.advance = advance;
+        }
+    }
+
     /// Prevent `text-align: justify` from stretching one line.
     ///
     /// A line that ends because the caller moved the flow to a later slot did
@@ -271,6 +281,13 @@ impl<B: Brush> Layout<B> {
                 // the line end.
                 line.num_justification_opportunities =
                     line.num_justification_opportunities.saturating_sub(1);
+                if let Some(end) = line.last_text_cluster {
+                    line.justification.justification_end_cluster = line
+                        .justification
+                        .justification_end_cluster
+                        .min(end.saturating_sub(1));
+                }
+                line.last_atom_justification = false;
             }
         }
     }

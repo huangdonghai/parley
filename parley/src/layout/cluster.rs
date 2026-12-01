@@ -73,6 +73,20 @@ impl<'a, B: Brush> Cluster<'a, B> {
         Cluster::from_point_impl(layout, x, y, false)
     }
 
+    /// Hit-tests a particular line fragment, for layouts whose fragments can share a row.
+    #[doc(hidden)]
+    pub fn from_line_point_exact(
+        line: &Line<'a, B>,
+        x: f32,
+        y: f32,
+    ) -> Option<(Self, ClusterSide)> {
+        let metrics = line.metrics();
+        if y < metrics.block_min_coord || y >= metrics.block_max_coord {
+            return None;
+        }
+        Self::from_line_point(line, x, true)
+    }
+
     /// Returns the cluster and side for the given layout and point.
     fn from_point_impl(
         layout: &'a Layout<B>,
@@ -83,40 +97,8 @@ impl<'a, B: Brush> Cluster<'a, B> {
         let mut line_index = 0;
         if let Some((index, line)) = layout.line_for_offset(y) {
             line_index = index;
-            let mut offset = line.metrics().offset + line.metrics().inline_min_coord;
-            let last_run_index = line.len().saturating_sub(1);
-            for item in line.items_nonpositioned() {
-                match item {
-                    LineItem::Run(run) => {
-                        let is_last_run = run.index as usize == last_run_index;
-                        let run_advance = run.advance();
-                        if x > offset + run_advance && (exact || !is_last_run) {
-                            offset += run_advance;
-                            continue;
-                        }
-                        for cluster in run.visual_clusters() {
-                            let is_last_cluster = is_last_run && cluster.is_line_right_end_of_run();
-                            let cluster_advance = cluster.advance();
-                            let edge = offset;
-                            offset += cluster_advance;
-                            if x > offset && (exact || !is_last_cluster) {
-                                continue;
-                            }
-                            if x < edge && exact {
-                                continue;
-                            }
-                            let side = if x <= edge + cluster_advance * 0.5 {
-                                ClusterSide::Left
-                            } else {
-                                ClusterSide::Right
-                            };
-                            return Some((cluster, side));
-                        }
-                    }
-                    LineItem::InlineBox(inline_box) => {
-                        offset += inline_box.width;
-                    }
-                }
+            if let Some(hit) = Self::from_line_point(&line, x, exact) {
+                return Some(hit);
             }
         }
         if y <= 0.0 && !exact {
@@ -126,6 +108,45 @@ impl<'a, B: Brush> Cluster<'a, B> {
         } else {
             None
         }
+    }
+
+    fn from_line_point(line: &Line<'a, B>, x: f32, exact: bool) -> Option<(Self, ClusterSide)> {
+        let mut offset = line.metrics().offset + line.metrics().inline_min_coord;
+        let last_run_index = line.len().saturating_sub(1);
+        for item in line.items_nonpositioned() {
+            match item {
+                LineItem::Run(run) => {
+                    let is_last_run = run.index as usize == last_run_index;
+                    let run_advance = run.advance();
+                    if x > offset + run_advance && (exact || !is_last_run) {
+                        offset += run_advance;
+                        continue;
+                    }
+                    for cluster in run.visual_clusters() {
+                        let is_last_cluster = is_last_run && cluster.is_line_right_end_of_run();
+                        let cluster_advance = cluster.advance();
+                        let edge = offset;
+                        offset += cluster_advance;
+                        if x > offset && (exact || !is_last_cluster) {
+                            continue;
+                        }
+                        if x < edge && exact {
+                            continue;
+                        }
+                        let side = if x <= edge + cluster_advance * 0.5 {
+                            ClusterSide::Left
+                        } else {
+                            ClusterSide::Right
+                        };
+                        return Some((cluster, side));
+                    }
+                }
+                LineItem::InlineBox(inline_box) => {
+                    offset += inline_box.width;
+                }
+            }
+        }
+        None
     }
 
     /// Returns the line that contains the cluster.

@@ -1288,6 +1288,18 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         false
     }
 
+    /// Inspect the most recently committed line before finishing the breaker.
+    #[doc(hidden)]
+    pub fn with_last_line<T>(
+        &mut self,
+        inspect: impl FnOnce(super::Line<'_, B>) -> T,
+    ) -> Option<T> {
+        self.lines.swap(&mut self.layout.data);
+        let result = self.layout.lines().last().map(inspect);
+        self.lines.swap(&mut self.layout.data);
+        result
+    }
+
     /// Set the max-advance of the previous line.
     ///
     /// This is an escape-hatch for allowing a custom width for
@@ -2673,7 +2685,7 @@ fn commit_line<B: Brush>(
         first_hanging_cluster: state.first_hanging_cluster,
         last_hanging_cluster: state.last_hanging_cluster,
         num_justification_opportunities,
-        last_atom_justification: state.last_atom_justification,
+        last_atom_justification: state.last_atom_justification && !end_hanging,
         justification: Justification {
             justification_end_cluster: state
                 .last_hanging_cluster

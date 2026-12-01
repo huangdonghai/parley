@@ -43,6 +43,12 @@ impl<'a, B: Brush> Line<'a, B> {
         self.data.justification.amount_per_opportunity
     }
 
+    /// Whether justification can stretch the interior of this standalone line.
+    #[doc(hidden)]
+    pub fn can_justify_interior(&self) -> bool {
+        self.data.num_justification_opportunities > u32::from(self.data.last_atom_justification)
+    }
+
     /// Returns the number of items in the line.
     pub fn len(&self) -> usize {
         self.data.item_range.len()

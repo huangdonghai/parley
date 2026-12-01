@@ -961,6 +961,13 @@ impl BreakerState {
     pub fn line_x(&self) -> f32 {
         self.line_x
     }
+
+    /// The current line's content advance, relative to the line's start.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn current_line_advance(&self) -> f32 {
+        self.line.x
+    }
     /// Set the x-offset for the current line.
     #[inline(always)]
     pub fn set_line_x(&mut self, x: f32) {

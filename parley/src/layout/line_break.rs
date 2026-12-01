@@ -2673,6 +2673,7 @@ fn commit_line<B: Brush>(
         first_hanging_cluster: state.first_hanging_cluster,
         last_hanging_cluster: state.last_hanging_cluster,
         num_justification_opportunities,
+        last_atom_justification: state.last_atom_justification,
         justification: Justification {
             justification_end_cluster: state
                 .last_hanging_cluster
@@ -2682,6 +2683,7 @@ fn commit_line<B: Brush>(
             ..Justification::NONE
         },
         suppress_justify: false,
+        force_justify: false,
         metrics: LineMetrics {
             indent: line_indent,
             advance,

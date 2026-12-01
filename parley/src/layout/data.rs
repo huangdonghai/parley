@@ -104,9 +104,14 @@ pub(crate) struct LineData {
     pub(crate) last_hanging_cluster: Option<u32>,
     /// The number of justification opportunities on the line.
     pub(crate) num_justification_opportunities: u32,
+    /// Whether the line's last atom is itself a justification opportunity.
+    pub(crate) last_atom_justification: bool,
     pub(crate) justification: Justification,
     /// Whether `text-align: justify` must leave this line at its natural width.
     pub(crate) suppress_justify: bool,
+    /// Whether this line must be justified even when the layout alignment is
+    /// not justify and the line would otherwise be treated as a last line.
+    pub(crate) force_justify: bool,
     /// This line's entries in [`LayoutData::aligned_subtree_offsets`].
     ///
     /// Empty for lines with only baseline-relative content because the root aligned subtree

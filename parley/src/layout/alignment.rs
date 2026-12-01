@@ -189,6 +189,8 @@ pub(crate) fn align<B: Brush>(
         let is_last_line = matches!(line.break_reason, BreakReason::None | BreakReason::Explicit);
         let line_alignment = if line.suppress_justify {
             Alignment::Start
+        } else if line.force_justify {
+            Alignment::Justify
         } else if !is_last_line {
             alignment
         } else if let Some(last_line_alignment) = options.last_line_alignment {

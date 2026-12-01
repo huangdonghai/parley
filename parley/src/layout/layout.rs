@@ -256,6 +256,25 @@ impl<B: Brush> Layout<B> {
         }
     }
 
+    /// Force `text-align: justify` to stretch one line.
+    ///
+    /// This overrides both a non-justify layout alignment and the usual
+    /// last-line exemption, for callers that own the line's full width.
+    #[doc(hidden)]
+    pub fn set_line_justify(&mut self, index: usize, force: bool) {
+        if let Some(line) = self.data.lines.get_mut(index) {
+            line.force_justify = force;
+            if force && line.last_atom_justification {
+                // The opportunity after the line's last atom has no following
+                // glyph to separate. Counting it leaves that share of the free
+                // space outside the run's advance, so the run stops short of
+                // the line end.
+                line.num_justification_opportunities =
+                    line.num_justification_opportunities.saturating_sub(1);
+            }
+        }
+    }
+
     /// Returns the number of lines in the layout.
     pub fn len(&self) -> usize {
         self.data.lines.len()

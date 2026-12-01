@@ -116,10 +116,54 @@ impl FontMetrics {
                         .map(|v| (skrifa::Tag::new(&v.tag.to_bytes()), v.value)),
                 ),
         );
-        Some(Self::from_skrifa_metrics(
+        let mut metrics = Self::from_skrifa_metrics(
             &skrifa::metrics::Metrics::new(&font_ref, Size::new(font_size), &location),
             font_size,
-        ))
+        );
+        Self::apply_directwrite_vertical_metrics(&font_ref, font_size, &mut metrics);
+        Some(metrics)
+    }
+
+    /// Adopt the line box ascent, descent and leading that DirectWrite reports,
+    /// which is what Chrome uses on Windows: OS/2's Windows metrics unless the
+    /// face asks for the typographic ones (fsSelection bit 7). Skrifa reports the
+    /// hhea pair; for CJK fonts the three differ by tenths of an em, which moves
+    /// every glyph inside its line box (LXGW WenKai: hhea 0.845/0.233,
+    /// usWin 1.032/0.285, sTypo 0.88/0.12).
+    fn apply_directwrite_vertical_metrics(
+        font_ref: &skrifa::FontRef<'_>,
+        font_size: f32,
+        metrics: &mut Self,
+    ) {
+        let Ok(os2) = font_ref.os2() else {
+            return;
+        };
+        let upem = font_ref
+            .head()
+            .map(|head| u32::from(head.units_per_em()))
+            .unwrap_or(1000) as f32;
+        let scale = font_size / upem;
+        let mut ascent = f32::from(os2.us_win_ascent());
+        let mut descent = f32::from((os2.us_win_descent() as i16).unsigned_abs());
+        let mut leading = 0.0f32;
+        if let Ok(hhea) = font_ref.hhea() {
+            let hhea_height = f32::from(i16::from(hhea.ascender()))
+                + f32::from(i16::from(hhea.descender())).abs()
+                + f32::from(i16::from(hhea.line_gap()));
+            leading = (hhea_height - ascent - descent).max(0.0);
+        }
+        if os2
+            .fs_selection()
+            .contains(skrifa::raw::tables::os2::SelectionFlags::USE_TYPO_METRICS)
+        {
+            ascent = f32::from(os2.s_typo_ascender());
+            descent = f32::from(os2.s_typo_descender());
+            descent = if descent < 0.0 { -descent } else { 0.0 };
+            leading = f32::from(os2.s_typo_line_gap());
+        }
+        metrics.ascent = ascent * scale;
+        metrics.descent = descent * scale;
+        metrics.leading = leading * scale;
     }
 
     fn from_skrifa_metrics(metrics: &skrifa::metrics::Metrics, font_size: f32) -> Self {
@@ -772,7 +816,8 @@ impl ShapedText {
             normalized_coords,
         );
         let units_per_em = metrics.units_per_em as f32;
-        let font_metrics = FontMetrics::from_skrifa_metrics(&metrics, options.font_size);
+        let mut font_metrics = FontMetrics::from_skrifa_metrics(&metrics, options.font_size);
+        FontMetrics::apply_directwrite_vertical_metrics(&font_ref, options.font_size, &mut font_metrics);
 
         // `HarfRust` returns glyphs in visual order, so we need to process them as such while
         // maintaining logical ordering of clusters.

@@ -545,7 +545,10 @@ impl EffectiveSpacing {
     #[inline(always)]
     fn trims_atom(self, class: SpacingTrimClass, atom: &Atom<'_>, advance: f32) -> bool {
         let trim = self.spacing.text_spacing_trim();
-        if class == SpacingTrimClass::Other || !is_fullwidth(advance, self.spacing.font_size) {
+        if class == SpacingTrimClass::Other
+            || !is_fullwidth(advance, self.spacing.font_size)
+            || !ink_fits_half_em(atom, advance, self.spacing.font_size)
+        {
             return false;
         }
         if trim.trims_all() {
@@ -566,6 +569,9 @@ impl EffectiveSpacing {
                 return;
             }
             let class = atom.characters()[0].flags.spacing_trim_class();
+            if !ink_fits_half_em(atom, advance, self.spacing.font_size) {
+                return;
+            }
             let (before, after) = trim_amounts(class, advance, self.spacing.font_size);
             gaps.before -= before;
             gaps.after -= after;
@@ -577,7 +583,10 @@ impl EffectiveSpacing {
                 let is_first = self.trim_line.first_cluster == Some(range.start);
                 let is_last = self.trim_line.last_cluster == Some(range.end);
                 let trimmed = self.trim_decision(class, atom);
-                if trimmed && is_fullwidth(advance, self.spacing.font_size) {
+                if trimmed
+                    && is_fullwidth(advance, self.spacing.font_size)
+                    && ink_fits_half_em(atom, advance, self.spacing.font_size)
+                {
                     // The blank half of opening punctuation is the one before
                     // the glyph — left in horizontal text, top in vertical —
                     // so the trim goes on the start side in both writing modes.
@@ -735,6 +744,30 @@ fn is_fullwidth(advance: f32, font_size: f32) -> bool {
 #[inline(always)]
 fn is_halfwidth(advance: f32, font_size: f32) -> bool {
     (advance - font_size / 2.).abs() <= font_size * 0.02
+}
+
+/// Whether the glyph's ink fits in the half-em cell `text-spacing-trim` targets.
+///
+/// Trimming only removes blank space. A font whose punctuation ink is already
+/// wider than half an em (Microsoft YaHei's vertical colon, for instance) has
+/// no blank to give: forcing the advance to half an em would overlap adjacent
+/// characters. CSS Text 4 §8.5.1 allows the UA to skip trimming for exactly
+/// this case.
+#[inline(always)]
+fn ink_fits_half_em(atom: &Atom<'_>, advance: f32, font_size: f32) -> bool {
+    let Some(cluster) = atom.shaped_clusters().first() else {
+        return true;
+    };
+    // A missing glyph's `.notdef` box is not punctuation ink; keep the old
+    // trim behaviour so fallback text still collapses predictably.
+    if cluster.has_inline_glyph() && cluster.glyph_offset == 0 {
+        return true;
+    }
+    let Some((leading, trailing)) = cluster.trim_blanks() else {
+        return true;
+    };
+    let ink_width = (advance - leading - trailing).max(0.);
+    ink_width <= font_size / 2. + 0.01
 }
 
 /// The advances `text-spacing-trim` removes from each side of punctuation.

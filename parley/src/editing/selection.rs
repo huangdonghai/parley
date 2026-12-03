@@ -558,70 +558,67 @@ impl Selection {
             } else {
                 0.0
             };
-            if line_ix == line_start_ix || line_ix == line_end_ix {
-                // We only need to run the expensive logic on the first and
-                // last lines
-                let mut start_x = metrics.offset as f64 + metrics.inline_min_coord as f64;
-                let mut cur_x = start_x;
-                let mut cluster_count = 0;
-                let mut box_advance = 0.0;
-                let mut have_seen_any_runs = false;
-                for item in line.items_nonpositioned() {
-                    match item {
-                        LineItem::Run(run) => {
-                            have_seen_any_runs = true;
-                            for cluster in run.visual_clusters() {
-                                let advance = cluster.advance() as f64 + box_advance;
-                                box_advance = 0.0;
-                                if text_range.contains(&cluster.text_range().start) {
-                                    cluster_count += 1;
-                                    cur_x += advance;
-                                } else {
-                                    if cur_x != start_x {
-                                        f(
-                                            BoundingBox::new(start_x, line_min, cur_x, line_max),
-                                            line_ix,
-                                        );
-                                    }
-                                    cur_x += advance;
-                                    start_x = cur_x;
-                                }
+            // Every line has to walk its clusters. A line's `advance` leaves
+            // out the spacing justification adds, so taking it for the middle
+            // lines of a multi-line selection drew those highlights at their
+            // pre-justification width.
+            let mut start_x = metrics.offset as f64 + metrics.inline_min_coord as f64;
+            let mut cur_x = start_x;
+            let mut cluster_count = 0;
+            let mut box_advance = 0.0;
+            let mut have_seen_any_runs = false;
+            let mut last_cluster_end = None;
+            for item in line.items_nonpositioned() {
+                match item {
+                    LineItem::Run(run) => {
+                        have_seen_any_runs = true;
+                        for cluster in run.visual_clusters() {
+                            let advance = cluster.advance() as f64 + box_advance;
+                            box_advance = 0.0;
+                            if !cluster.is_hard_line_break() {
+                                last_cluster_end = Some(cluster.text_range().end);
                             }
-                        }
-                        LineItem::InlineBox(inline_box) => {
-                            box_advance += inline_box.width as f64;
-                            // HACK: Don't display selections for inline boxes
-                            // if they're the first thing in the line. This
-                            // makes the selection match the cursor position.
-                            if !have_seen_any_runs {
-                                cur_x += box_advance;
-                                box_advance = 0.0;
+                            if text_range.contains(&cluster.text_range().start) {
+                                cluster_count += 1;
+                                cur_x += advance;
+                            } else {
+                                if cur_x != start_x {
+                                    f(
+                                        BoundingBox::new(start_x, line_min, cur_x, line_max),
+                                        line_ix,
+                                    );
+                                }
+                                cur_x += advance;
                                 start_x = cur_x;
                             }
                         }
                     }
+                    LineItem::InlineBox(inline_box) => {
+                        box_advance += inline_box.width as f64;
+                        // HACK: Don't display selections for inline boxes
+                        // if they're the first thing in the line. This
+                        // makes the selection match the cursor position.
+                        if !have_seen_any_runs {
+                            cur_x += box_advance;
+                            box_advance = 0.0;
+                            start_x = cur_x;
+                        }
+                    }
                 }
-                let mut end_x = cur_x;
-                if line_ix == line_end_ix && text_range.end >= line.text_range().end {
-                    // A hanging punctuation mark has no advance of its own, so
-                    // the selected line would stop before the ink that hangs
-                    // past its end edge.
-                    end_x += metrics.hanging_advance as f64;
-                }
-                if line_ix != line_end_ix || (cluster_count != 0 && metrics.advance == 0.0) {
-                    end_x += newline_whitespace;
-                }
-                if end_x != start_x {
-                    f(
-                        BoundingBox::new(start_x, line_min, end_x, line_max),
-                        line_ix,
-                    );
-                }
-            } else {
-                let x = metrics.offset as f64 + metrics.inline_min_coord as f64;
-                let width = metrics.advance as f64;
+            }
+            let mut end_x = cur_x;
+            if last_cluster_end.is_some_and(|end| text_range.end >= end) {
+                // A hanging punctuation mark has no advance of its own, so
+                // the selected line would stop before the ink that hangs
+                // past its end edge.
+                end_x += metrics.hanging_advance as f64;
+            }
+            if line_ix != line_end_ix || (cluster_count != 0 && metrics.advance == 0.0) {
+                end_x += newline_whitespace;
+            }
+            if end_x != start_x {
                 f(
-                    BoundingBox::new(x, line_min, x + width + newline_whitespace, line_max),
+                    BoundingBox::new(start_x, line_min, end_x, line_max),
                     line_ix,
                 );
             }

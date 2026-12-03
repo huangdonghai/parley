@@ -602,6 +602,12 @@ impl Selection {
                     }
                 }
                 let mut end_x = cur_x;
+                if line_ix == line_end_ix && text_range.end >= line.text_range().end {
+                    // A hanging punctuation mark has no advance of its own, so
+                    // the selected line would stop before the ink that hangs
+                    // past its end edge.
+                    end_x += metrics.hanging_advance as f64;
+                }
                 if line_ix != line_end_ix || (cluster_count != 0 && metrics.advance == 0.0) {
                     end_x += newline_whitespace;
                 }

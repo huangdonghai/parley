@@ -84,7 +84,32 @@ impl<'a, B: Brush> Cluster<'a, B> {
         if y < metrics.block_min_coord || y >= metrics.block_max_coord {
             return None;
         }
-        Self::from_line_point(line, x, true)
+        if let Some(hit) = Self::from_line_point(line, x, true) {
+            return Some(hit);
+        }
+        // A hanging punctuation mark has no advance of its own, so the exact
+        // walk stops before the ink that hangs past the line's end. The line
+        // still paints it, so a point in that strip belongs to the last
+        // visible cluster.
+        let content_end = metrics.offset
+            + metrics.inline_min_coord
+            + metrics.advance
+            - metrics.hanging_advance;
+        let hanging_end = content_end + metrics.hanging_advance;
+        if metrics.hanging_advance > 0.0 && x >= content_end && x <= hanging_end {
+            let mut last = None;
+            for item in line.items_nonpositioned() {
+                if let LineItem::Run(run) = item {
+                    for cluster in run.visual_clusters() {
+                        if !cluster.is_hard_line_break() {
+                            last = Some(cluster);
+                        }
+                    }
+                }
+            }
+            return last.map(|cluster| (cluster, ClusterSide::Right));
+        }
+        None
     }
 
     /// Returns the cluster and side for the given layout and point.

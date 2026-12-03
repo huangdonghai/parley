@@ -277,30 +277,33 @@ impl Cursor {
     ///
     /// The `width` parameter defines the width of the resulting rectangle.
     pub fn geometry<B: Brush>(&self, layout: &Layout<B>, width: f32) -> BoundingBox {
+        match self.geometry_cluster(layout) {
+            Some((cluster, at_end)) => cursor_rect(&cluster, at_end, width),
+            None => last_line_cursor_rect(layout, width),
+        }
+    }
+
+    /// The cluster edge the caret is drawn on, or `None` for the fallback on
+    /// the last line (for example, after a trailing hard break).
+    fn geometry_cluster<'a, B: Brush>(
+        &self,
+        layout: &'a Layout<B>,
+    ) -> Option<(Cluster<'a, B>, bool)> {
         match self.visual_clusters(layout) {
-            [Some(left), Some(right)] => {
-                if left.is_end_of_line() {
-                    if left.is_soft_line_break() {
-                        let (cluster, at_end) = if left.is_rtl()
-                            && self.affinity == Affinity::Downstream
-                            || !left.is_rtl() && self.affinity == Affinity::Upstream
-                        {
-                            (left, true)
-                        } else {
-                            (right, false)
-                        };
-                        cursor_rect(&cluster, at_end, width)
-                    } else {
-                        cursor_rect(&right, false, width)
-                    }
+            [Some(left), Some(right)] if left.is_end_of_line() => {
+                if left.is_soft_line_break()
+                    && (left.is_rtl() && self.affinity == Affinity::Downstream
+                        || !left.is_rtl() && self.affinity == Affinity::Upstream)
+                {
+                    Some((left, true))
                 } else {
-                    cursor_rect(&left, true, width)
+                    Some((right, false))
                 }
             }
-            [Some(left), None] if left.is_hard_line_break() => last_line_cursor_rect(layout, width),
-            [Some(left), _] => cursor_rect(&left, true, width),
-            [_, Some(right)] => cursor_rect(&right, false, width),
-            _ => last_line_cursor_rect(layout, width),
+            [Some(left), None] if left.is_hard_line_break() => None,
+            [Some(left), _] => Some((left, true)),
+            [None, Some(right)] => Some((right, false)),
+            [None, None] => None,
         }
     }
 
@@ -362,10 +365,13 @@ impl Cursor {
     }
 
     pub(crate) fn line<B: Brush>(self, layout: &Layout<B>) -> Option<(usize, Line<'_, B>)> {
-        // TODO: we're determining the line for the cursor through its rendered position. In case of
-        // extreme geometry (like zero line height), this won't work.
-        let geometry = self.geometry(layout, 0.0);
-        layout.line_for_offset(((geometry.y0 + geometry.y1) / 2.) as f32)
+        // Positioned fragments can share the same block coordinates. Keep the
+        // line that owns the caret's cluster instead of looking it up by position.
+        let index = match self.geometry_cluster(layout) {
+            Some((cluster, _)) => cluster.path().line_index(),
+            None => layout.len().checked_sub(1)?,
+        };
+        Some((index, layout.get(index)?))
     }
 
     /// Returns the cluster that logically precedes this cursor, if any.

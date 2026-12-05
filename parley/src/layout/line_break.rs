@@ -993,6 +993,9 @@ pub struct BreakLines<'a, B: Brush> {
     state: BreakerState,
     prev_state: Option<BreakerState>,
     done: bool,
+    /// Reported width of the committed line boxes, when it differs from the
+    /// advance the lines were broken at (e.g. balanced lines in a wider block).
+    line_box_advance: Option<f32>,
 }
 
 impl<'a, B: Brush> BreakLines<'a, B> {
@@ -1010,6 +1013,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
             state: BreakerState::default(),
             prev_state: None,
             done: false,
+            line_box_advance: None,
         };
         this.reset_line();
         this
@@ -1317,6 +1321,18 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         if let Some(line) = self.lines.lines.last_mut() {
             line.metrics.inline_max_coord = line.metrics.inline_min_coord + advance;
         }
+    }
+
+    /// Set the width reported for the line boxes committed from now on.
+    ///
+    /// Unlike [`BreakerState::set_line_max_advance`], which decides where
+    /// lines break, this only changes the line box width used for alignment and
+    /// justification. `None` (the default) reports the advance the line was
+    /// broken at. Used for balanced lines, which break at a narrower width than
+    /// the block they fill.
+    #[doc(hidden)]
+    pub fn set_line_box_advance(&mut self, advance: Option<f32>) {
+        self.line_box_advance = advance;
     }
 
     /// Reverts the to an externally saved state.
@@ -2176,7 +2192,10 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         line.metrics.content_block_max_coord = line.metrics.baseline + content_box_extents.under;
 
         line.metrics.inline_min_coord = self.state.line_x;
-        line.metrics.inline_max_coord = self.state.line_x + self.state.line_max_advance;
+        line.metrics.inline_max_coord = self.state.line_x
+            + self
+                .line_box_advance
+                .unwrap_or(self.state.line_max_advance);
         line.metrics.line_height
     }
 }

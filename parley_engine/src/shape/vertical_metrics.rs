@@ -49,6 +49,8 @@ pub(crate) enum CenterSource {
     InkBounds,
     /// `OS/2` typographic ascender/descender.
     TypoMetrics,
+    /// `OS/2` Windows ascender/descender.
+    WinMetrics,
     /// `hhea` ascender/descender.
     HheaMetrics,
     /// Nothing usable; the origin of the font coordinate system.
@@ -198,16 +200,46 @@ impl VerticalMetrics {
             .filter(|_| sampled.len() >= 4)
             .map(|(top, bottom)| (top + bottom) / 2.0);
 
-        let typo_center = font_ref.os2().ok().and_then(|os2| {
+        let os2 = font_ref.os2().ok();
+        let use_typo_metrics = os2.as_ref().is_some_and(|os2| {
+            os2.fs_selection()
+                .contains(skrifa::raw::tables::os2::SelectionFlags::USE_TYPO_METRICS)
+        });
+        let typo_center = os2.as_ref().and_then(|os2| {
             let ascender = f32::from(i16::from(os2.s_typo_ascender()));
             let descender = f32::from(i16::from(os2.s_typo_descender()));
             (ascender + descender != 0.0).then_some((ascender + descender) / 2.0)
+        });
+        let win_center = os2.as_ref().and_then(|os2| {
+            let ascender = f32::from(os2.us_win_ascent());
+            let descender = f32::from(os2.us_win_descent());
+            (ascender + descender != 0.0).then_some((ascender - descender) / 2.0)
         });
         let hhea_center = font_ref.hhea().ok().and_then(|hhea| {
             let ascender = f32::from(i16::from(hhea.ascender()));
             let descender = f32::from(i16::from(hhea.descender()));
             (ascender + descender != 0.0).then_some((ascender + descender) / 2.0)
         });
+
+        // The central baseline follows the same pair as the line box: the
+        // typographic pair only when the face asks for it, the Windows pair
+        // otherwise, and `hhea` as the fallback. Preferring the typographic
+        // pair unconditionally put symbol fallbacks too high in their cell:
+        // Segoe UI Symbol's typographic centre is 0.26 em above the baseline
+        // while its Windows centre is 0.41 em, which let the hexagram ink
+        // overlap the previous character.
+        let (metrics_center, metrics_source) = if use_typo_metrics {
+            match typo_center {
+                Some(center) => (Some(center), CenterSource::TypoMetrics),
+                None => (hhea_center, CenterSource::HheaMetrics),
+            }
+        } else if let Some(center) = win_center {
+            (Some(center), CenterSource::WinMetrics)
+        } else if let Some(center) = hhea_center {
+            (Some(center), CenterSource::HheaMetrics)
+        } else {
+            (typo_center, CenterSource::TypoMetrics)
+        };
 
         // Where the outlines actually sit is the final authority for the cell
         // centre: declared metrics can disagree with the drawn glyphs. The
@@ -219,10 +251,8 @@ impl VerticalMetrics {
             (center, CenterSource::NativeCell)
         } else if let Some((_, center)) = em_box {
             (center * upem, CenterSource::Base)
-        } else if let Some(center) = typo_center {
-            (center, CenterSource::TypoMetrics)
-        } else if let Some(center) = hhea_center {
-            (center, CenterSource::HheaMetrics)
+        } else if let Some(center) = metrics_center {
+            (center, metrics_source)
         } else {
             (0.0, CenterSource::Unknown)
         };
@@ -486,13 +516,37 @@ mod tests {
 
     #[test]
     fn a_font_without_cjk_samples_falls_back_to_font_metrics() {
+        use skrifa::raw::TableProvider as _;
+
         let (metrics, upem) = prepare(ROBOTO);
         assert!(matches!(
             metrics.center_source,
-            CenterSource::TypoMetrics | CenterSource::HheaMetrics
+            CenterSource::TypoMetrics | CenterSource::WinMetrics | CenterSource::HheaMetrics
         ));
         assert!(metrics.center.is_finite());
         assert!((metrics.default_advance - upem).abs() < 1.0);
+
+        // The central baseline must follow the same OS/2 pair as the line box:
+        // typographic only when the face asks for it, the Windows pair
+        // otherwise. Choosing the typographic pair unconditionally put symbol
+        // fallbacks too high in their cell.
+        let font = skrifa::raw::FontRef::from_index(ROBOTO, 0).expect("font");
+        let os2 = font.os2().expect("OS/2");
+        let use_typo = os2
+            .fs_selection()
+            .contains(skrifa::raw::tables::os2::SelectionFlags::USE_TYPO_METRICS);
+        let expected = if use_typo {
+            (f32::from(i16::from(os2.s_typo_ascender()))
+                + f32::from(i16::from(os2.s_typo_descender())))
+                / 2.0
+        } else {
+            (f32::from(os2.us_win_ascent()) - f32::from(os2.us_win_descent())) / 2.0
+        };
+        assert!(
+            (metrics.center - expected).abs() < 1.0,
+            "center {} must follow the line box pair {expected} (use_typo={use_typo})",
+            metrics.center,
+        );
     }
 
     #[cfg(feature = "std")]

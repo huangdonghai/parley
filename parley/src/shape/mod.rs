@@ -4,6 +4,7 @@
 //! Text shaping implementation using `harfrust`for shaping
 //! and `icu` for text analysis.
 
+use alloc::string::String;
 use alloc::vec::Vec;
 use parley_engine::shape::{AutoSpaceStyle, CharCluster, Coverage};
 use parley_engine::{
@@ -426,6 +427,12 @@ struct FontSelector<'a, 'b, B: Brush> {
     /// The font to use if [`Self::query`] doesn't return any font.
     last_resort_font: LastResortFont,
 
+    /// The font chosen by the last [`Self::select_font`] call.
+    ///
+    /// Held here so the returned [`FontSelection`] can borrow from it even when
+    /// a text-fallback retry needed to mutate the query between passes.
+    chosen_font: Option<QueryFont>,
+
     analysis_data_sources: &'a AnalysisDataSources,
 }
 
@@ -451,10 +458,58 @@ impl<'a, 'b, B: Brush> FontSelector<'a, 'b, B> {
             attrs,
             query_yields_font: None,
             last_resort_font: LastResortFont::Unresolved,
+            chosen_font: None,
 
             analysis_data_sources,
         }
     }
+}
+
+/// Records `font` as the best candidate when it covers more of `cluster` than
+/// the current best.
+///
+/// Parley chooses one face for a shaping cluster. Treat the face's effective
+/// cmap as the intersection of its cmap and `unicode-range`: if any shaping
+/// character in the cluster is outside the descriptor, leave the whole cluster
+/// to font fallback.
+fn consider_font(
+    font: &QueryFont,
+    cluster: &mut CharCluster,
+    analysis_data_sources: &AnalysisDataSources,
+    selected: &mut Option<QueryFont>,
+    best: &mut Coverage,
+) -> fontique::QueryStatus {
+    let Some(charmap) = font.charmap() else {
+        return fontique::QueryStatus::Continue;
+    };
+    let range_covers_cluster = cluster.chars().iter().all(|character| {
+        !character.contributes_to_shaping || font.matches_unicode_range(character.ch as u32)
+    });
+    if !range_covers_cluster {
+        return fontique::QueryStatus::Continue;
+    }
+    let coverage = cluster.calculate_coverage(
+        |ch| {
+            charmap
+                .map(ch)
+                .map(|glyph| {
+                    // Any non-zero value indicates the existence of a glyph.
+                    glyph != 0
+                })
+                .unwrap_or_default()
+        },
+        analysis_data_sources,
+    );
+    if coverage > *best {
+        *selected = Some(font.clone());
+        *best = coverage;
+        if coverage.is_complete() {
+            return fontique::QueryStatus::Stop;
+        }
+    } else if selected.is_none() {
+        *selected = Some(font.clone());
+    }
+    fontique::QueryStatus::Continue
 }
 
 impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
@@ -473,7 +528,7 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
     fn select_font(
         &mut self,
         _segment: &parley_engine::itemize::Segment,
-        _options: &ShapeOptions<'_>,
+        options: &ShapeOptions<'_>,
         cluster: &mut CharCluster,
     ) -> Option<FontSelection<'_>> {
         let style_index = cluster.style_index();
@@ -555,57 +610,51 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
         let mut best_coverage = Coverage::NONE;
 
         self.query.matches_with(|font| {
-            let Some(charmap) = font.charmap() else {
-                return fontique::QueryStatus::Continue;
-            };
-
-            // Parley chooses one face for a shaping cluster. Treat the face's effective cmap
-            // as the intersection of its cmap and `unicode-range`: if any shaping character in
-            // the cluster is outside the descriptor, leave the whole cluster to font fallback.
-            let range_covers_cluster = cluster.chars().iter().all(|character| {
-                !character.contributes_to_shaping || font.matches_unicode_range(character.ch as u32)
-            });
-            if !range_covers_cluster {
-                return fontique::QueryStatus::Continue;
-            }
-            let coverage = cluster.calculate_coverage(
-                |ch| {
-                    charmap
-                        .map(ch)
-                        .map(|g| {
-                            // Any non-zero value indicates the existence of a glyph.
-                            g != 0
-                        })
-                        .unwrap_or_default()
-                },
+            consider_font(
+                font,
+                cluster,
                 self.analysis_data_sources,
-            );
-            if coverage > best_coverage {
-                selected_font = Some(font);
-                best_coverage = coverage;
-
-                if coverage.is_complete() {
-                    fontique::QueryStatus::Stop
-                } else {
-                    fontique::QueryStatus::Continue
-                }
-            } else {
-                if selected_font.is_none() {
-                    selected_font = Some(font);
-                }
-                fontique::QueryStatus::Continue
-            }
+                &mut selected_font,
+                &mut best_coverage,
+            )
         });
 
-        let selection = selected_font.map(|font| FontSelection {
+        // Script-based fallback cannot name a font for characters in the Common
+        // script: a symbol like the Yijing hexagram U+4DC2 gets a Han fallback
+        // that does not contain it, and the cluster shapes to .notdef. When no
+        // candidate covers the cluster, ask the platform backend about the
+        // actual characters and retry with the family it names.
+        if !best_coverage.is_complete() {
+            let mut text = String::new();
+            for character in cluster.chars() {
+                if character.contributes_to_shaping {
+                    text.push(character.ch);
+                }
+            }
+            if !text.is_empty() {
+                self.query
+                    .append_fallback_families_for_text(&text, options.language.as_ref());
+                self.query.matches_with(|font| {
+                    consider_font(
+                        font,
+                        cluster,
+                        self.analysis_data_sources,
+                        &mut selected_font,
+                        &mut best_coverage,
+                    )
+                });
+            }
+        }
+
+        self.chosen_font = selected_font;
+        self.chosen_font.as_ref().map(|font| FontSelection {
             font: FontInstanceRef {
                 data: &font.blob,
                 index: font.index,
                 synthesis: &font.synthesis,
             },
             face_features: font.font_features(),
-        });
-        selection
+        })
     }
 }
 

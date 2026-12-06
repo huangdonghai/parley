@@ -117,6 +117,31 @@ impl<'a> Query<'a> {
         }
     }
 
+    /// Appends the system fallback family for concrete text, if the platform
+    /// backend can resolve one from the characters themselves.
+    ///
+    /// Script-based fallback has no answer for characters in the Common
+    /// script (symbols and punctuation), so a cluster that no candidate font
+    /// covers can ask the backend about its actual characters and retry.
+    pub fn append_fallback_families_for_text(
+        &mut self,
+        text: &str,
+        locale: Option<&crate::Language>,
+    ) {
+        let Some(id) = self.collection.fallback_family_for_text(text, locale) else {
+            return;
+        };
+        if self
+            .state
+            .fallback_families
+            .iter()
+            .any(|family| family.id == id)
+        {
+            return;
+        }
+        self.state.fallback_families.push(CachedFamily::new(id));
+    }
+
     /// Invokes the given callback with all fonts that match the current
     /// settings.
     ///

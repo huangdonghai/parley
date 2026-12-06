@@ -38,7 +38,7 @@ use smallvec::SmallVec;
 
 use crate::{
     FallbackKey, FamilyId, FamilyInfo, FontInfo, FontStyle, FontWeight, FontWidth,
-    FromFontconfig as _, GenericFamily, Script, ScriptExt,
+    FromFontconfig as _, GenericFamily, Language, Script, ScriptExt,
     family_name::{FamilyName, FamilyNameMap},
     generic::GenericFamilyMap,
     source::SourcePathMap,
@@ -768,6 +768,34 @@ impl SystemFonts {
         // This calls FcFontRenderPrepare for us.
         let font = config.font_match(&pattern).ok()?;
 
+        let family_name = font.get_string(FC_FAMILY, 0).ok()?;
+        self.name_map.get(&family_name).map(FamilyName::id)
+    }
+
+    /// The system's fallback family for concrete text.
+    ///
+    /// [`Self::fallback`] can only sample a script, which has no answer for
+    /// characters in the Common script (symbols, punctuation). Matching on the
+    /// characters' charset lets fontconfig pick a font that actually has them.
+    pub(crate) fn fallback_for_text(
+        &mut self,
+        text: &str,
+        locale: Option<&Language>,
+    ) -> Option<FamilyId> {
+        let config = self.config.as_ref()?;
+        let mut pattern = Pattern::new()?;
+        if let Some(locale) = locale {
+            let mut lang_set = LangSet::new()?;
+            lang_set.add(CString::new(locale.as_str()).ok()?.as_c_str());
+            pattern.add_langset(FC_LANG, &lang_set);
+        }
+        let mut charset = CharSet::new()?;
+        for character in text.chars() {
+            charset.add(character);
+        }
+        pattern.add_charset(FC_CHARSET, &charset);
+        config.substitute(&mut pattern, FcMatchPattern);
+        let font = config.font_match(&pattern).ok()?;
         let family_name = font.get_string(FC_FAMILY, 0).ok()?;
         self.name_map.get(&family_name).map(FamilyName::id)
     }

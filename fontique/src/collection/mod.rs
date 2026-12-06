@@ -184,6 +184,20 @@ impl Collection {
         self.inner.fallback_families(key)
     }
 
+    /// Returns the system's fallback family for concrete text, if the platform
+    /// backend can resolve one from the characters themselves.
+    ///
+    /// This complements [`Self::fallback_families`], whose script-based lookup
+    /// has no answer for characters in the Common script (symbols and
+    /// punctuation).
+    pub fn fallback_family_for_text(
+        &mut self,
+        text: &str,
+        locale: Option<&Language>,
+    ) -> Option<FamilyId> {
+        self.inner.fallback_family_for_text(text, locale)
+    }
+
     /// Replaces the set of family identifiers associated with the fallback
     /// key.
     pub fn set_fallbacks(
@@ -498,6 +512,24 @@ impl Inner {
             }
         }
         self.fallback_cache.families.iter().copied()
+    }
+
+    /// Returns the system's fallback family for concrete text, if the platform
+    /// backend can resolve one from the characters themselves.
+    pub fn fallback_family_for_text(
+        &mut self,
+        text: &str,
+        locale: Option<&Language>,
+    ) -> Option<FamilyId> {
+        #[cfg(feature = "system")]
+        if let Some(system) = self.system.as_ref() {
+            // Some platforms don't need a mutable system handle.
+            #[allow(unused_mut)]
+            let mut system = system.fonts.lock().unwrap();
+            return system.fallback_for_text(text, locale);
+        }
+        let _ = (text, locale);
+        None
     }
 
     /// Replaces the set of family identifiers associated with the fallback

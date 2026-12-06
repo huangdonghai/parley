@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use super::{
-    FallbackKey, FamilyId, FamilyInfo, FamilyNameMap, GenericFamily, GenericFamilyMap, ScriptExt,
-    scan,
+    FallbackKey, FamilyId, FamilyInfo, FamilyNameMap, GenericFamily, GenericFamilyMap, Language,
+    ScriptExt, scan,
 };
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -68,6 +68,23 @@ impl SystemFonts {
 
     pub(crate) fn family(&mut self, id: FamilyId) -> Option<FamilyInfo> {
         self.family_map.get(&id).cloned()
+    }
+
+    /// The system's fallback family for concrete text.
+    ///
+    /// [`Self::fallback`] only knows the script; asking CoreText about the
+    /// actual characters also covers symbols and punctuation in the Common
+    /// script, which have no script-specific sample.
+    pub(crate) fn fallback_for_text(
+        &mut self,
+        text: &str,
+        locale: Option<&Language>,
+    ) -> Option<FamilyId> {
+        let font = create_fallback_font_for_text(text, locale.map(Language::as_str), false)?;
+        let family_name = unsafe { font.family_name() };
+        self.name_map
+            .get(&family_name.to_string())
+            .map(|family| family.id())
     }
 
     pub(crate) fn fallback(&mut self, key: impl Into<FallbackKey>) -> Option<FamilyId> {

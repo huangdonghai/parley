@@ -11,13 +11,14 @@ use alloc::{
 };
 use std::path::Path;
 
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 use roxmltree::{Document, Node};
 
 use super::{
     FallbackKey, FamilyId, FamilyInfo, FamilyNameMap, GenericFamily, GenericFamilyMap, Language,
     Script, scan,
 };
+use crate::SourceCache;
 
 // TODO: Use actual generic families here, where available, when fonts.xml is properly parsed.
 //       system-ui should map to `variant="compact"` in some scripts during fallback resolution.
@@ -44,6 +45,10 @@ pub(crate) struct SystemFonts {
     family_map: HashMap<FamilyId, FamilyInfo>,
     locale_fallback: Box<[(Language, FamilyId)]>,
     script_fallback: Box<[(Script, FamilyId)]>,
+    /// Text-fallback lookups, keyed by the queried text.
+    text_fallbacks: HashMap<String, Option<FamilyId>>,
+    /// Keeps font data from being re-read while checking coverage.
+    source_cache: SourceCache,
 }
 
 impl SystemFonts {
@@ -189,11 +194,81 @@ impl SystemFonts {
             family_map,
             locale_fallback: locale_fallback.into(),
             script_fallback: script_fallback.into(),
+            text_fallbacks: HashMap::default(),
+            source_cache: SourceCache::default(),
         }
     }
 
     pub(crate) fn family(&self, id: FamilyId) -> Option<FamilyInfo> {
         self.family_map.get(&id).cloned()
+    }
+
+    /// The system's fallback family for concrete text.
+    ///
+    /// Android has no query API here, so try the platform's fallback order
+    /// first and then every scanned family for one whose cmap covers the
+    /// text. Results are cached per first character.
+    pub(crate) fn fallback_for_text(
+        &mut self,
+        text: &str,
+        locale: Option<&Language>,
+    ) -> Option<FamilyId> {
+        if let Some(cached) = self.text_fallbacks.get(text).copied() {
+            return cached;
+        }
+
+        let mut seen = HashSet::new();
+        let mut candidates = Vec::new();
+        if let Some(locale) = locale {
+            for (other, id) in &self.locale_fallback {
+                if other == locale && seen.insert(*id) {
+                    candidates.push(*id);
+                }
+            }
+        }
+        for (_, id) in &self.script_fallback {
+            if seen.insert(*id) {
+                candidates.push(*id);
+            }
+        }
+        let mut family_ids: Vec<_> = self.family_map.keys().copied().collect();
+        family_ids.sort_unstable_by_key(|id| id.to_u64());
+        for id in family_ids {
+            if seen.insert(id) {
+                candidates.push(id);
+            }
+        }
+
+        for id in candidates {
+            if self.family_covers(id, text) {
+                self.text_fallbacks.insert(text.to_string(), Some(id));
+                return Some(id);
+            }
+        }
+        self.text_fallbacks.insert(text.to_string(), None);
+        None
+    }
+
+    /// Whether any face in `id` maps every character of `text` to a glyph.
+    fn family_covers(&mut self, id: FamilyId, text: &str) -> bool {
+        let Some(family) = self.family_map.get(&id).cloned() else {
+            return false;
+        };
+        for font in family.fonts() {
+            let Some(blob) = font.load(Some(&mut self.source_cache)) else {
+                continue;
+            };
+            let Some(charmap) = font.charmap_index().charmap(blob.as_ref()) else {
+                continue;
+            };
+            if text
+                .chars()
+                .all(|character| charmap.map(character).is_some_and(|glyph| glyph != 0))
+            {
+                return true;
+            }
+        }
+        false
     }
 
     pub(crate) fn fallback(&self, key: impl Into<FallbackKey>) -> Option<FamilyId> {

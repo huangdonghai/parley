@@ -47,7 +47,7 @@ pub(crate) use system::SystemFonts;
 ))]
 mod system {
     #[cfg(feature = "system")]
-    use super::{FallbackKey, FamilyInfo};
+    use super::{FallbackKey, FamilyInfo, Language};
     use super::{FamilyId, FamilyNameMap, GenericFamilyMap};
     use alloc::string::String;
     use alloc::sync::Arc;
@@ -76,6 +76,15 @@ mod system {
 
         #[cfg(feature = "system")]
         pub(crate) fn fallback(&mut self, _key: impl Into<FallbackKey>) -> Option<FamilyId> {
+            None
+        }
+
+        #[cfg(feature = "system")]
+        pub(crate) fn fallback_for_text(
+            &mut self,
+            _text: &str,
+            _locale: Option<&Language>,
+        ) -> Option<FamilyId> {
             None
         }
     }

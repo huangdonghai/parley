@@ -26,7 +26,7 @@ use windows::{
 
 use super::{
     FallbackKey, FamilyId, FamilyInfo, FamilyNameMap, FontInfo, GenericFamily, GenericFamilyMap,
-    ScriptExt, SourcePathMap,
+    Language, ScriptExt, SourcePathMap,
 };
 
 const DEFAULT_GENERIC_FAMILIES: &[(GenericFamily, &[&str])] = &[
@@ -141,6 +141,23 @@ impl SystemFonts {
         let text = key.script().sample()?;
         let locale = key.locale_str();
         let family_name = self.dwrite_fonts.family_name_for_text(text, locale)?;
+        self.name_map.get(&family_name).map(|name| name.id())
+    }
+
+    /// The system's fallback family for concrete text.
+    ///
+    /// [`Self::fallback`] can only sample a script, which has no answer for
+    /// characters in the Common script (symbols, punctuation): their script
+    /// fallback is a Han font that may not contain the glyph. This asks
+    /// DirectWrite's `MapCharacters` about the actual characters instead.
+    pub(crate) fn fallback_for_text(
+        &mut self,
+        text: &str,
+        locale: Option<&Language>,
+    ) -> Option<FamilyId> {
+        let family_name = self
+            .dwrite_fonts
+            .family_name_for_text(text, locale.map(Language::as_str))?;
         self.name_map.get(&family_name).map(|name| name.id())
     }
 }

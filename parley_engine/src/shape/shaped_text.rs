@@ -58,6 +58,11 @@ pub struct FontMetrics {
     pub ascent: f32,
     /// Distance from the baseline to the bottom of the alignment box.
     pub descent: f32,
+    /// Distance from the baseline to the bottom of the em box: the typographic
+    /// descent scaled so that it and the typographic ascent fill the em. This
+    /// is where `text-underline-position: under` puts the underline, matching
+    /// Gecko and Chromium.
+    pub em_descent: f32,
     /// Recommended additional spacing between lines.
     pub leading: f32,
     /// Offset of the top of underline decoration from the baseline.
@@ -84,6 +89,7 @@ impl FontMetrics {
         Self {
             ascent: font_size * 0.8,
             descent: font_size * 0.2,
+            em_descent: font_size * 0.2,
             leading: 0.,
             underline_offset: 0.,
             underline_size: 0.,
@@ -164,6 +170,17 @@ impl FontMetrics {
         metrics.ascent = ascent * scale;
         metrics.descent = descent * scale;
         metrics.leading = leading * scale;
+        // `text-underline-position: under` sits at the em-height descent: the
+        // typographic descent scaled so that ascent and descent fill the em
+        // (Blink's NormalizeEmHeightMetrics, and what Gecko does too).
+        let typo_ascent = f32::from(os2.s_typo_ascender()).max(0.0);
+        let typo_descent = f32::from(os2.s_typo_descender()).abs();
+        let em_sum = typo_ascent + typo_descent;
+        metrics.em_descent = if em_sum > 0.0 {
+            font_size * typo_descent / em_sum
+        } else {
+            metrics.descent
+        };
     }
 
     fn from_skrifa_metrics(metrics: &skrifa::metrics::Metrics, font_size: f32) -> Self {
@@ -185,6 +202,7 @@ impl FontMetrics {
         Self {
             ascent: metrics.ascent,
             descent: -metrics.descent,
+            em_descent: -metrics.descent,
             leading: metrics.leading,
             underline_offset,
             underline_size,

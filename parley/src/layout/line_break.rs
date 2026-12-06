@@ -701,6 +701,10 @@ pub struct BreakerState {
     line_max_advance: f32,
     /// The max height available to the current line.
     line_max_height: f32,
+    /// Whether the current line may keep a trailing punctuation hanging past its
+    /// inline-end edge. Cleared by callers that stop a line before the space it
+    /// was laid out in ends, so the punctuation stays inside the line.
+    line_end_hanging: bool,
 
     /// The state of the current line
     line: LineState,
@@ -738,6 +742,7 @@ impl Default for BreakerState {
             layout_max_advance: 0.0,
             line_max_advance: 0.0,
             line_max_height: f32::MAX,
+            line_end_hanging: true,
             line: LineState::default(),
             contributed: Vec::new(),
             subtrees: SubtreeHistory::default(),
@@ -1092,6 +1097,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
             max_advance,
             reason,
             line_indent,
+            self.state.line_end_hanging,
         );
 
         // A line containing only empty inline boxes (and no text) is an invisible line box with
@@ -1333,6 +1339,18 @@ impl<'a, B: Brush> BreakLines<'a, B> {
     #[doc(hidden)]
     pub fn set_line_box_advance(&mut self, advance: Option<f32>) {
         self.line_box_advance = advance;
+    }
+
+    /// Allow or forbid the line being laid out to keep a trailing punctuation
+    /// hanging past its inline-end edge.
+    ///
+    /// A caller that ends a line before the space it was laid out in ends (an
+    /// end-anchored note stopping at its anchor) clears this, so the punctuation
+    /// counts as ordinary line content and finishes inside the line instead of
+    /// hanging into space that is not its own. Defaults to `true`.
+    #[doc(hidden)]
+    pub fn set_line_end_hanging(&mut self, allowed: bool) {
+        self.state.line_end_hanging = allowed;
     }
 
     /// Reverts the to an externally saved state.
@@ -2458,6 +2476,7 @@ fn commit_line<B: Brush>(
     max_advance: f32,
     break_reason: BreakReason,
     line_indent: f32,
+    line_end_hanging: bool,
 ) {
     let shaped_text = &layout.data.shaped_text;
     let shaped_clusters = shaped_text.shaped_clusters();
@@ -2596,6 +2615,7 @@ fn commit_line<B: Brush>(
                 )
             })
             && !state.hanging_followed_by_content
+            && line_end_hanging
             && (break_reason == BreakReason::None || state.end_hanging)
         {
             // hanging punctuation gives up its advance instead of trimming
@@ -2639,7 +2659,7 @@ fn commit_line<B: Brush>(
     } else {
         false
     };
-    let end_hanging = breaker_hung || hangs;
+    let end_hanging = (breaker_hung || hangs) && line_end_hanging;
 
     // `text-spacing-trim` applies to the hanging glyph itself, so the advance
     // turned into a negative margin is the trimmed one, not the full-width one.

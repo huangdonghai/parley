@@ -5,9 +5,10 @@
 
 use crate::util::TestEnv;
 use crate::{test_name, util::ColorBrush};
+use parley::style::FontFamily;
 use parley::{
     Alignment, AlignmentOptions, ContentWidths, IndentOptions, InlineBox, InlineBoxKind, Layout,
-    LineBreak, StyleProperty, TextWrapMode, VerticalAlign, WhiteSpaceCollapse,
+    LineBreak, StyleProperty, TextSpacingTrim, TextWrapMode, VerticalAlign, WhiteSpaceCollapse,
 };
 
 /// Checks that calculated content widths agree with actual line breaking.
@@ -42,6 +43,51 @@ fn single_line_width(env: &mut TestEnv, text: &str) -> f32 {
     let mut layout = env.ranged_builder(text).build(text);
     layout.break_all_lines(None);
     layout.width()
+}
+
+/// `text-spacing-trim: trim-all` narrows the painted line by half an em on each
+/// side of fullwidth punctuation. Content widths must apply the same trim, or a
+/// shrink-to-fit box reserves the trimmed space and a start-aligned line leaves
+/// it as a blank gap at its end.
+#[test]
+fn content_widths_apply_text_spacing_trim_all() {
+    let mut env = TestEnv::new(test_name!(), None);
+    let text = "国（国）国";
+
+    let mut builder = env.ranged_builder(text);
+    builder.push_default(StyleProperty::FontFamily(FontFamily::named(
+        "Noto Sans CJK SC",
+    )));
+    builder.push_default(StyleProperty::TextSpacingTrim(TextSpacingTrim::TrimAll));
+    let mut layout = builder.build(text);
+    layout.break_all_lines(None);
+    let font_size = layout
+        .get(0)
+        .and_then(|line| line.runs().next())
+        .map(|run| run.font_size())
+        .expect("a shaped run");
+
+    // The invariant: an unconstrained layout is exactly as wide as its
+    // max-content width. This was one em too wide before content widths
+    // applied text-spacing-trim.
+    let widths = assert_content_widths_match_layout(&mut layout);
+
+    let untrimmed = {
+        let mut builder = env.ranged_builder(text);
+        builder.push_default(StyleProperty::FontFamily(FontFamily::named(
+            "Noto Sans CJK SC",
+        )));
+        builder.push_default(StyleProperty::TextSpacingTrim(TextSpacingTrim::space_all()));
+        let mut layout = builder.build(text);
+        layout.break_all_lines(None);
+        layout.width()
+    };
+
+    assert!(
+        (untrimmed - widths.max - font_size).abs() < 1e-2,
+        "trim-all removes half an em from each bracket: untrimmed {untrimmed}, max-content {}, font size {font_size}",
+        widths.max
+    );
 }
 
 #[test]

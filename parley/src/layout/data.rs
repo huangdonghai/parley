@@ -661,6 +661,14 @@ impl ContentWidthsMeasurer {
         is_rtl: bool,
     ) {
         let clusters = slice.shaped_clusters();
+        // `trim-all` is the one `text-spacing-trim` policy that does not depend
+        // on a line position: every opening and closing punctuation atom gives
+        // up half an em regardless of where it sits. Apply it to the measured
+        // advance, matching what the line breaker places. The position-dependent
+        // policies need the line's first and last clusters, which a single
+        // content-width pass cannot know for both min- and max-content at once.
+        let trim_all = spacing.text_spacing_trim().trims_all();
+        let effective_spacing = EffectiveSpacing::new(spacing, Justification::NONE);
         // The cluster index at which nothing has been placed on the current line yet, if any.
         let mut empty_at = if self.line_has_content { usize::MAX } else { 0 };
 
@@ -719,7 +727,15 @@ impl ContentWidthsMeasurer {
                     continue;
                 }
                 if SPACED {
-                    gap = spacing.gaps(whitespace).after;
+                    gap = if trim_all {
+                        let atom_index = slice.shaped_clusters_range().start + i as u32;
+                        slice.atoms_from(atom_index).next().map_or_else(
+                            || spacing.gaps(whitespace).after,
+                            |atom| effective_spacing.gaps(&atom).total(),
+                        )
+                    } else {
+                        spacing.gaps(whitespace).after
+                    };
                 }
             } else if skip_atom {
                 // The next line starts after the whole newline atom.

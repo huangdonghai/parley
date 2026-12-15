@@ -2574,6 +2574,39 @@ fn commit_line<B: Brush>(
             }
         }
     }
+    // A line holding only inline boxes has no text run to give it a source
+    // range. Give it an empty range at the boundary between the surrounding
+    // text runs so the line ranges stay sorted for byte-index lookups.
+    if !committed_text_run {
+        let next = layout
+            .data
+            .items
+            .get(state.items.end..)
+            .and_then(|items| {
+                items
+                    .iter()
+                    .find(|item| item.kind == LayoutItemKind::TextRun)
+            })
+            .and_then(|item| shaped_text.runs().get(item.index))
+            .map(|run| run.range.byte_range.start);
+        let boundary = next.unwrap_or_else(|| {
+            layout
+                .data
+                .items
+                .get(..state.items.start)
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .rev()
+                        .find(|item| item.kind == LayoutItemKind::TextRun)
+                })
+                .and_then(|item| shaped_text.runs().get(item.index))
+                .map(|run| run.range.byte_range.end)
+                .unwrap_or(layout.data.text_len)
+        });
+        text_start = boundary;
+        text_end = boundary;
+    }
     // let end_run_idx = lines.line_items.last().map(|item| item.index).unwrap_or(0);
     let end_item_idx = lines.line_items.len();
 

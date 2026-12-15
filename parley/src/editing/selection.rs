@@ -4,6 +4,7 @@
 use crate::BoundingBox;
 use crate::editing::Cursor;
 use crate::layout::{Affinity, BreakReason, Cluster, Layout, LineItem};
+use crate::inline_box::InlineBoxKind;
 use crate::style::Brush;
 
 use alloc::vec::Vec;
@@ -594,6 +595,23 @@ impl Selection {
                         }
                     }
                     LineItem::InlineBox(inline_box) => {
+                        if inline_box.kind == InlineBoxKind::CustomInFlowCentered {
+                            // A custom inline-note composition paints and selects its
+                            // own text in a separate pass; its placeholder is not part
+                            // of the body's text range. Close any selected run before
+                            // it and skip its width as a gap so selecting the first
+                            // body character after a note does not highlight the note.
+                            let pending = core::mem::take(&mut box_advance);
+                            if cur_x != start_x {
+                                f(
+                                    BoundingBox::new(start_x, line_min, cur_x + pending, line_max),
+                                    line_ix,
+                                );
+                            }
+                            cur_x += pending + inline_box.width as f64;
+                            start_x = cur_x;
+                            continue;
+                        }
                         box_advance += inline_box.width as f64;
                         // HACK: Don't display selections for inline boxes
                         // if they're the first thing in the line. This
